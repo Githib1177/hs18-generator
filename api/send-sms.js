@@ -1,6 +1,7 @@
 import registry from '../lib/registry.cjs';
 import manualRepeat from '../lib/manual-resend.cjs';
 import {isAuthorized} from './_wallet-auth.js';
+import {isAuthenticatedManager} from '../lib/hall3000-manager-auth.js';
 const {contextOf,contextFromMessage,checkContext,claim,finish} = registry;
 // SMS Connect accepts at most three 7-bit SMS segments (459 septets).
 export function prepareText(value) {
@@ -23,7 +24,7 @@ export const ERR_MAP = {
   7:'Duplicitní ověřovací údaj',8:'Chyba databáze SMS brány',9:'Nedostatečný kredit nebo denní limit',
   10:'Neplatné telefonní číslo',11:'Prázdný text zprávy',12:'Zpráva je příliš dlouhá; zkraťte ji na nejvýše 459 SMS znaků',13:'Neplatné číslo odesílatele'
 };
-async function send(req, res, managerGrant=null) {
+async function send(req, res, managerGrant=null, standaloneOwner=false) {
   if (req.method !== 'POST') return res.status(405).json({error:'Method not allowed'});
   if(!isAuthorized(req))return res.status(401).json({ok:false,error:'Přihlaste se k odeslání SMS.'});
   const {to,text} = req.body || {};
@@ -50,7 +51,7 @@ async function send(req, res, managerGrant=null) {
     // Also cover old browser tabs whose request has only {to,text}.
     try{context=await contextFromMessage(text);}catch(error){return res.status(400).json({ok:false,error:error.message});}
   }
-  if(context){
+  if(context&&!standaloneOwner){
     try{
       const duplicate=(await checkContext(context)).duplicate;
       const token=req.body?.manualResendToken;
@@ -96,6 +97,9 @@ async function send(req, res, managerGrant=null) {
 
 // Internal server-only entry point. HTTP request bodies cannot supply this grant.
 export async function sendAuthorizedAttempt(req,res,grant){return send(req,res,grant);}
+// Only the signed, verified stay-specific owner dispatcher calls this entry.
+export async function sendOwnerPlain(req,res){
+  if(!isAuthenticatedManager(req))return res.status(401).json({ok:false,reason:'signed_manager_required'});
+  return send(req,res,null,true);
+}
 export default async function handler(req,res){return send(req,res);}
-
-

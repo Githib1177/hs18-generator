@@ -24,6 +24,24 @@ test('native signed request opens only an internal, unforgeable authorization',(
 
 import {createEndpoint} from '../api/manager-dispatch.js';
 
+test('standalone owner SMS and readback run only behind authenticated HALL3000 dispatch',async()=>{
+ const calls=[];
+ const endpoint=createEndpoint({
+  plainOwnerSms:(req,res)=>{
+   assert.equal(isAuthenticatedManager(req),true);
+   calls.push(req.body.action);
+   return res.status(200).json({status:'isolated'});
+  },
+  env:{VERCEL_ENV:'production',HILLSIDE_MANAGER_DISPATCH_PUBLIC_KEY:published}
+ });
+ const res=()=>({code:0,setHeader(){},status(n){this.code=n;return this;},json(){return this.code;}});
+ for (const action of ['owner-plain-sms','owner-plain-sms-status']){
+  assert.equal(await endpoint({method:'POST',body:{action}},res()),401);
+  assert.equal(await endpoint(envelope({action},Date.now()),res()),200);
+ }
+ assert.deepEqual(calls,['owner-plain-sms','owner-plain-sms-status']);
+});
+
 test('signed endpoint reuses existing preparation, send, history, and cancellation handlers',async()=>{
  const input={alf:'ReservationExample',apt:'2',state:'none',startsAt:'2026-11-16T15:00:00Z',releaseAt:'2026-11-16T15:00:00Z',expiresAt:'2026-11-18T09:00:00Z',reservation:{id:'123',resId:'456',apt:'2',voucher:'fixture',arrival:'2026-11-16',departure:'2026-11-18'}};
  const calls=[];

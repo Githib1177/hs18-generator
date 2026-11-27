@@ -7,7 +7,7 @@ import {guestReference,bindGuestReference,checkedOriginal} from '../lib/live-gue
 import {isAuthorized} from './_wallet-auth.js';
 import wallet from './wallet.js';
 import guestLink,{fromManagerPreparation} from './guest-link.js';
-import sendSms, {sendAuthorizedAttempt,prepareText,smsLength} from './send-sms.js';
+import sendSms, {sendAuthorizedAttempt,sendOwnerPlain,prepareText,smsLength} from './send-sms.js';
 import history from './history.js';
 import registry from '../lib/registry.cjs';
 import {alfredDetails} from '../lib/wallet-pass.js';
@@ -16,6 +16,7 @@ import {redis,passKey,lockKey} from '../lib/wallet-store.js';
 import {digest,shortId,shortUrls,targets,recoverPreparation} from '../lib/dispatch-preparation.js';
 import {assertActiveReference} from '../lib/cancellation-guard.js';
 import {createOwnerLinksHandler} from '../lib/owner-links.js';
+import {createOwnerPlainSms} from '../lib/owner-plain-sms.js';
 
 const prefix='hs18:manager-dispatch:v1:',lifetime=180*86400;
 const uuid=id=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
@@ -144,7 +145,7 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
   finally{for(const {key,claim} of locks.reverse())try{await store(['EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",1,key,claim]);}catch{}}
  };
 }
-const managerActions = new Set(['prepare','send','retry','owner-send','status','reconcile','reconcile-prepare','cancel','cancellation-status','history','probe','link-audit','link-bind','owner-link-readback']);
+const managerActions = new Set(['prepare','send','retry','owner-send','status','reconcile','reconcile-prepare','cancel','cancellation-status','history','probe','link-audit','link-bind','owner-link-readback','owner-plain-sms','owner-plain-sms-status']);
 
 export function createEndpoint({
  dispatch = createManagerDispatchHandler(),
@@ -153,11 +154,15 @@ export function createEndpoint({
  ownerLinks = createOwnerLinksHandler(),
  reader = createPrevioReader(),
  linkStore = redis,
+ plainOwnerSms,
  env=process.env
 }={}){
+ const plain=plainOwnerSms||createOwnerPlainSms({store:linkStore,reader,prepareText,smsLength,
+  contextFromMessage:registry.contextFromMessage,contextOf:registry.contextOf,env,
+  send:(req,body)=>invoke(sendOwnerPlain,{...req,body})});
  return async function handler(req,res) {
  if(req.method !== 'POST' || !Object.hasOwn(req.body || {}, 'signature')){
-  if(env.VERCEL_ENV==='production'&&['prepare','send','retry','owner-send','reconcile-prepare'].includes(req.body?.action))
+  if(env.VERCEL_ENV==='production'&&['prepare','send','retry','owner-send','reconcile-prepare','owner-plain-sms','owner-plain-sms-status'].includes(req.body?.action))
    return res.status(401).json({ok:false,reason:'signed_manager_required'});
   return dispatch(req,res);
  }
@@ -166,6 +171,7 @@ export function createEndpoint({
  if(!manager) return res.status(401).json({ok:false,reason:'manager_authentication_required'});
  const action = manager.body.action;
  if(!managerActions.has(action)) return res.status(400).json({ok:false,reason:'unsupported_manager_operation'});
+ if(action === 'owner-plain-sms'||action === 'owner-plain-sms-status') return plain(manager,res);
  if(action === 'probe') return res.status(200).json({ok:true,status:'ready',deployment:env.VERCEL_GIT_COMMIT_SHA||null});
  if(action === 'history') return historyRead({...manager,method:'GET',query:manager.body.reservation},res);
  if(action === 'owner-link-readback'){
