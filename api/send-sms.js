@@ -26,7 +26,7 @@ export const ERR_MAP = {
 };
 async function send(req, res, managerGrant=null, standaloneOwner=false) {
   if (req.method !== 'POST') return res.status(405).json({error:'Method not allowed'});
-  if(!isAuthorized(req))return res.status(401).json({ok:false,error:'Přihlaste se k odeslání SMS.'});
+  if(!isAuthorized(req,res))return res.status(401).json({ok:false,error:'Přihlaste se k odeslání SMS.'});
   const {to,text} = req.body || {};
   const message = prepareText(text);
   if (!message) return res.status(400).json({ok:false,error:'Chybí text SMS.'});

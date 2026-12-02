@@ -64,7 +64,7 @@ function normalizeEntry(body) {
 }
 
 export default async function handler(req, res) {
-  if (!isAuthorized(req)) return send(res, 401, { ok: false, error: 'Neplatný přístupový klíč historie' });
+  if (!isAuthorized(req, res)) return send(res, 401, { ok: false, error: 'Neplatný přístupový klíč historie' });
   try {
     if (req.method === 'GET') return send(res, 200, { ok: true, items: await readHistory() });
     if (req.method === 'POST') {

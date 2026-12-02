@@ -4,7 +4,7 @@ import {createPrevioReader,PrevioReadError} from '../lib/previo-reservations.js'
 export function createReservationsHandler({reader=createPrevioReader(),authorize=isAuthorized}={}){return async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store');res.setHeader('Vary','Cookie');res.setHeader('Pragma','no-cache');
  if(req.method!=='GET')return res.status(405).json({error:'Povoleno je pouze vyhledávání.'});
- if(!authorize(req))return res.status(401).json({error:'Pro vyhledávání se přihlaste do Messengeru.'});
+ if(!authorize(req,res))return res.status(401).json({error:'Pro vyhledávání se přihlaste do Messengeru.'});
  const q=req.query||{};
  try{
   if(q.mode==='uptake'){

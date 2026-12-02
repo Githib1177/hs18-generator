@@ -2,7 +2,7 @@ import {isAuthenticatedManager} from '../lib/hall3000-manager-auth.js';
 import crypto from 'node:crypto';
 
 const COOKIE = 'hillside_wallet_session';
-const MAX_AGE = 60 * 60 * 24 * 180;
+const MAX_AGE = 60 * 60 * 24 * 400;
 
 function secret() {
   return process.env.HILLSIDE_WALLET_SESSION_SECRET || '';
@@ -27,13 +27,18 @@ export function clearSessionCookie() {
   return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 }
 
-export function isAuthorized(req) {
+export function isAuthorized(req, res) {
   // Only the manager endpoint can issue this in-process authorization.
   if (isAuthenticatedManager(req)) return true;
   if (!secret()) return false;
   const cookies = Object.fromEntries(String(req.headers.cookie || '').split(';').map(v => v.trim().split('=')));
-  const [expires, sig] = String(cookies[COOKIE] || '').split('.');
-  return Number(expires) > Date.now() && safeEqual(sig, signature(expires));
+  const [value, expires, sig] = String(cookies[COOKIE] || '').match(/^(\d{13})\.([A-Za-z0-9_-]{43})$/) || [];
+  if (!value || Number(expires) <= Date.now() || !safeEqual(sig, signature(expires))) return false;
+  if (res) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Set-Cookie', createSessionCookie());
+  }
+  return true;
 }
 
 export function passwordMatches(value) {

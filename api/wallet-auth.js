@@ -2,7 +2,7 @@ import { clearSessionCookie, createSessionCookie, isAuthorized } from './_wallet
 
 export function createAuthHandler({fetcher=fetch}={}){return async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
-  if (req.method === 'GET') return res.status(200).json({ ok: isAuthorized(req) });
+  if (req.method === 'GET') return res.status(200).json({ ok: isAuthorized(req, res) });
   if (req.method === 'POST') {
     if(!process.env.HILLSIDE_WALLET_SESSION_SECRET)return res.status(503).json({ok:false,error:'Správa karet zatím není připravená.'});
     if(typeof req.body?.password!=='string'||!req.body.password||req.body.password.length>256)return res.status(401).json({ok:false,error:'Nesprávné heslo'});

@@ -41,7 +41,7 @@ function intended(b){
 export function createManagerDispatchHandler({store=redis,walletHandler=wallet,linkHandler=guestLink,smsHandler=sendSms,authorizedSmsHandler=sendAuthorizedAttempt,historyHandler=history,check=registry.checkContext,getConfig=walletConfig,getObject=getWalletObject}={}){
  return async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
-  if(!isAuthorized(req))return res.status(401).json({error:'Přihlaste se ke správě Wallet.'});
+  if(!isAuthorized(req,res))return res.status(401).json({error:'Přihlaste se ke správě Wallet.'});
   if(req.method!=='POST')return res.status(405).json({error:'Method not allowed'});
   if(process.env.VERCEL_ENV&&process.env.VERCEL_ENV!=='production')return res.status(403).json({error:'Preview neprovádí provozní zápisy.'});
   const b=req.body||{},headers={...req.headers,'x-history-key':process.env.HISTORY_ACCESS_KEY};

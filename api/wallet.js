@@ -9,7 +9,7 @@ import {assertActiveReference} from '../lib/cancellation-guard.js';
 const commitScript="if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end redis.call('SET',KEYS[2],ARGV[2]);redis.call('SET',KEYS[3],ARGV[2]);return 1";
 export function createWalletHandler({store=redis,getConfig=walletConfig,putObject=putWalletObject,getObject=getWalletObject,makeSaveUrl=walletSaveUrl,reader=createPrevioReader()}={}){return async(req,res)=>{
  res.setHeader('Cache-Control','no-store');
- if(!isAuthorized(req))return res.status(401).json({error:'Přihlaste se ke správě Wallet heslem Falconi Messengeru.'});
+ if(!isAuthorized(req,res))return res.status(401).json({error:'Přihlaste se ke správě Wallet heslem Falconi Messengeru.'});
  if(req.method!=='POST')return res.status(405).json({error:'Nepovolená metoda.'});
  if(process.env.VERCEL_ENV&&process.env.VERCEL_ENV!=='production')return res.status(403).json({error:'Preview nemění karty Wallet.'});
  let hash,claim;
