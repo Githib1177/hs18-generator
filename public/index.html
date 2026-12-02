@@ -31,6 +31,7 @@
     .btn-primary{background:var(--accent);color:#fff}
     .btn-dark{background:var(--dark);color:#fff}
     .btn-ghost{background:#fff;border:2px solid var(--dark);color:var(--dark)}
+    #reservationSearchLogin[hidden],#historyLogin[hidden]{display:none}
     .muted{color:var(--muted);font-size:.92rem}
     .reservation-option{display:block;width:100%;text-align:left;border:1px solid #dbe5e0;border-radius:8px;background:white;color:var(--dark);padding:12px;margin-top:5px;font:inherit;cursor:pointer}
     .reservation-option:hover,.reservation-option[aria-selected=true]{background:#ecfdf5;border-color:var(--accent)}
@@ -102,6 +103,7 @@
         <label for="reservationSearch">Vyhledat rezervaci z Previa</label>
         <input id="reservationSearch" type="search" maxlength="80" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="reservationSuggestions" aria-describedby="reservationSearchStatus" placeholder="Alespoň dvě písmena jména nebo část čísla rezervace">
         <div id="reservationSearchStatus" class="muted" role="status" aria-live="polite">Aktivní pobyty za posledních 30 dnů a příštích 12 měsíců. Vyhledání ani výběr nic neodesílají.</div>
+        <a id="reservationSearchLogin" href="#walletLogin" class="btn btn-dark" hidden>Přihlásit</a>
         <ul id="reservationSuggestions" role="listbox" aria-label="Odpovídající rezervace" style="list-style:none;padding:0;margin:0"></ul>
       </div>
       <div class="row">
@@ -199,6 +201,7 @@
         </div>
       </div>
       <div id="historyStatus" class="muted" style="margin-top:8px">Načítám sdílenou historii…</div>
+      <a id="historyLogin" href="#walletLogin" class="btn btn-dark" hidden>Přihlásit</a>
       <div id="historyTableWrap" style="margin-top:10px;display:none;overflow:auto">
         <table class="tbl" id="historyTable">
           <thead><tr><th>Čas</th><th>Host</th><th>APT</th><th>Stav</th><th>Jazyk</th><th>Telefon</th></tr></thead>
@@ -424,13 +427,20 @@
       el(id).addEventListener('change',invalidateBuiltContext);
     }
     // ==== SDÍLENÁ HISTORIE ====
+    let historyRead = 0;
     async function historyRequest(method, body){
       const response = await fetch(HISTORY_API_URL, {
         method,
+        credentials:'same-origin', cache:'no-store',
         headers:{'Content-Type':'application/json'},
         body: body ? JSON.stringify(body) : undefined
       });
       const data = await response.json().catch(()=>({}));
+      if(response.status===401){
+        const error = new Error('Přihlaste se do Messengeru.');
+        error.ownerSessionRequired = true;
+        throw error;
+      }
       if(!response.ok || !data.ok) throw new Error(data.error || `Chyba historie (${response.status})`);
       return Array.isArray(data.items) ? data.items : [];
     }
@@ -470,15 +480,25 @@
         tbody.appendChild(tr);
       }
       el('historyTableWrap').style.display = items.length ? '' : 'none';
+      el('historyLogin').hidden = true;
       el('historyStatus').textContent = items.length
         ? `Načteno ${items.length} posledních úspěšných odeslání.`
         : 'Sdílená historie je prázdná.';
     }
 
     async function loadSharedHistory(){
+      const current = ++historyRead;
       el('historyStatus').textContent = 'Načítám sdílenou historii…';
-      try { renderHistory(await historyRequest('GET')); }
+      try {
+        const items = await historyRequest('GET');
+        if(current === historyRead) renderHistory(items);
+      }
       catch(error){
+        if(current !== historyRead) return;
+        if(error.ownerSessionRequired){
+          document.dispatchEvent(new Event('hillside:owner-session-required'));
+          return;
+        }
         el('historyTableWrap').style.display = 'none';
         el('historyStatus').textContent = '❌ ' + error.message;
       }
@@ -493,11 +513,20 @@
           baseUrl: trim(el('baseUrl').value) || SITE_CZ
         }));
       }catch(error){
+        if(error.ownerSessionRequired) document.dispatchEvent(new Event('hillside:owner-session-required'));
         el('historyStatus').textContent = '⚠️ SMS byla odeslána, ale historii se nepodařilo uložit: ' + error.message;
       }
     }
 
     el('btnLoadHistory').addEventListener('click', loadSharedHistory);
+    document.addEventListener('hillside:owner-session-required', ()=>{
+      ++historyRead;
+      el('historyTable').querySelector('tbody').innerHTML = '';
+      el('historyTableWrap').style.display = 'none';
+      el('historyLogin').hidden = false;
+      el('historyStatus').textContent = 'Pro načtení sdílené historie se přihlaste do Messengeru.';
+    });
+    document.addEventListener('hillside:owner-session-ready', loadSharedHistory);
     document.querySelectorAll('[data-apt]').forEach(button=>{
       button.addEventListener('click', ()=>{setApartment(button.dataset.apt);invalidateBuiltContext();});
     });
@@ -508,7 +537,10 @@
     el('btnClearHistory').addEventListener('click', async ()=>{
       if(!confirm('Opravdu smazat sdílenou historii na všech zařízeních?')) return;
       try { renderHistory(await historyRequest('DELETE')); }
-      catch(error){ el('historyStatus').textContent = '❌ ' + error.message; }
+      catch(error){
+        if(error.ownerSessionRequired) document.dispatchEvent(new Event('hillside:owner-session-required'));
+        else el('historyStatus').textContent = '❌ ' + error.message;
+      }
     });
     loadSharedHistory();
 

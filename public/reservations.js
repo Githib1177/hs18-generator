@@ -1,16 +1,32 @@
 (()=>{
- const q=id=>document.getElementById(id),input=q('reservationSearch'),list=q('reservationSuggestions'),status=q('reservationSearchStatus');
+ const q=id=>document.getElementById(id),input=q('reservationSearch'),list=q('reservationSuggestions'),status=q('reservationSearchStatus'),login=q('reservationSearchLogin');
  let timer,controller,sequence=0,options=[],active=-1,applying=false,selected=null;
+ let sessionRequired=false,retrySearchAfterLogin=false;
  window.hillsideGuestReference=()=>selected;
  const close=()=>{list.replaceChildren();options=[];active=-1;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');};
  const message=text=>{status.textContent=text;};
+ const requireSession=()=>{
+  sessionRequired=true;++sequence;controller?.abort();login.hidden=false;close();message('Pro vyhledávání se přihlaste do Messengeru.');
+ };
+ const signalMissingSession=()=>{
+  retrySearchAfterLogin=true;document.dispatchEvent(new Event('hillside:owner-session-required'));
+ };
+ document.addEventListener('hillside:owner-session-required',requireSession);
+ document.addEventListener('hillside:owner-session-ready',()=>{
+  const wasRequired=sessionRequired;
+  sessionRequired=false;login.hidden=true;
+  if(retrySearchAfterLogin){retrySearchAfterLogin=false;clearTimeout(timer);void search();}
+  else if(wasRequired)message('Zadejte alespoň dva znaky jména nebo čísla rezervace.');
+ });
  const format=date=>date.split('-').reverse().join('.');
  async function choose(item){
   const current=++sequence;selected=null;controller?.abort();controller=new AbortController();close();message('Načítám vybranou rezervaci…');
   try{
    const params=new URLSearchParams({mode:'detail',id:item.id,resId:item.resId,arrival:item.arrival,departure:item.departure,voucher:item.voucher,apt:item.apt});
    const response=await fetch('/api/reservations?'+params,{credentials:'same-origin',cache:'no-store',signal:controller.signal}),data=await response.json();
-   if(current!==sequence)return;if(!response.ok||!data.ok)throw Error(data.error||'Rezervaci se nepodařilo načíst.');const s=data.item;
+   if(current!==sequence)return;
+   if(response.status===401){signalMissingSession();return;}
+   if(!response.ok||!data.ok)throw Error(data.error||'Rezervaci se nepodařilo načíst.');const s=data.item;
    if(!s||s.id!==item.id||s.resId!==item.resId||s.voucher!==item.voucher||s.apt!==item.apt||s.arrival!==item.arrival||s.departure!==item.departure)throw Error('Rezervace se změnila. Vyhledejte ji znovu.');
    // Clear ALL guest-specific output and access state before filling a new stay.
    selected=Object.fromEntries(['id','resId','voucher','apt','arrival','departure'].map(k=>[k,s[k]]));
@@ -33,11 +49,14 @@
  }
  async function search(){
   const term=input.value.trim(),current=++sequence;controller?.abort();close();
+  if(sessionRequired){retrySearchAfterLogin=[...term].length>=2;requireSession();return;}
   if([...term].length<2){message('Zadejte alespoň dva znaky jména nebo čísla rezervace.');return;}
   controller=new AbortController();message('Hledám v Previu…');
   try{
    const response=await fetch('/api/reservations?q='+encodeURIComponent(term),{credentials:'same-origin',cache:'no-store',signal:controller.signal}),data=await response.json();
-   if(current!==sequence)return;if(!response.ok||!data.ok)throw Error(data.error||'Rezervace se nepodařilo načíst.');
+   if(current!==sequence)return;
+   if(response.status===401){signalMissingSession();return;}
+   if(!response.ok||!data.ok)throw Error(data.error||'Rezervace se nepodařilo načíst.');
    for(const item of data.items||[]){
     const li=document.createElement('li'),button=document.createElement('button');button.type='button';button.id='reservation-option-'+options.length;button.className='reservation-option';button.setAttribute('role','option');button.setAttribute('aria-selected','false');
     button.textContent=item.guestName+' · APT'+item.apt+' · '+format(item.arrival)+'–'+format(item.departure)+' · '+item.voucher+' · '+item.status;
@@ -48,7 +67,7 @@
  }
  input.addEventListener('input',()=>{selected=null;++sequence;controller?.abort();clearTimeout(timer);close();timer=setTimeout(search,350);});
  input.addEventListener('keydown',event=>{
-  if(event.key==='Escape'){++sequence;controller?.abort();clearTimeout(timer);close();return;}
+  if(event.key==='Escape'){++sequence;controller?.abort();clearTimeout(timer);retrySearchAfterLogin=false;close();return;}
   if(!options.length)return;
   if(['ArrowDown','ArrowUp'].includes(event.key)){event.preventDefault();active=active<0?(event.key==='ArrowDown'?0:options.length-1):(active+(event.key==='ArrowDown'?1:-1)+options.length)%options.length;options.forEach((b,i)=>b.setAttribute('aria-selected',String(i===active)));input.setAttribute('aria-activedescendant',options[active].id);options[active].scrollIntoView?.({block:'nearest'});}
   else if(event.key==='Enter'&&active>=0){event.preventDefault();options[active].click();}
