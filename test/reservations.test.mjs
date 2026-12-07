@@ -50,6 +50,20 @@ test('GUI-safe V2 marker survives divs and entities and keeps the human code on 
  const note='<b><u>K&#243;d - 0258</u></b><div>HS18ACCESSV2 COM 123 APT 3 FROM 20270115140000 TO 20270120100000 VERIFIED APARTMENT SKIROOM CODE 0258 ENDHS18ACCESS</div>',r={note,term:{from:'2027-01-15 14:00:00',to:'2027-01-20 10:00:00'}};
  assert.equal(accessCode(r,selected),'0258');assert.equal(accessCode({...r,note:note+note},selected),'');assert.equal(accessCode({...r,note:note.replace('COM 123','COM 999')},selected),'');
 });
+test('one V2 block in either Previo section is recognized without borrowing the other section’s heading',async()=>{
+ const marker='HS18ACCESSV2 COM 123 APT 3 FROM 20270115140000 TO 20270120100000 VERIFIED APARTMENT SKIROOM CODE 0258 ENDHS18ACCESS';
+ const system='Systém - <br /><span>'+marker+'</span><br />Original OTA text</br>Recepce - <b>Kód - 9999</b>';
+ const reception='Systém - <br />Original OTA text</br>Recepce - <b>Kód - 0258</b><div>'+marker+'</div>';
+ const source=note=>setup({note:'<![CDATA['+note+']]>'});
+ for(const note of [system,reception]){
+  assert.equal((await source(note).reader.detail(selected)).accessCode,'0258');
+ }
+ for(const note of [system+'<div>'+marker+'</div>',reception.replace('Recepce','Úklid'),reception.replace('Kód - 0258','Kód - 9999'),system.replace('COM 123','COM 321')]){
+  assert.equal((await source(note).reader.detail(selected)).accessCode,'');
+ }
+ const unpaid=source(system);unpaid.acct.groupAccount.items[0].paid=0;
+ assert.equal((await unpaid.reader.detail(selected)).accessCode,'');
+});
 test('TEST ONLY marker transfers only literal TEST and never proves door access',()=>{
  const r={note:'<b><u>Kód - TEST</u></b><div>HS18ACCESSV2 COM 123 APT 3 FROM 20270115140000 TO 20270120100000 VERIFIED TEST ONLY CODE TEST ENDHS18ACCESS</div>',term:{from:'2027-01-15 14:00:00',to:'2027-01-20 10:00:00'}};
  assert.deepEqual(accessMarker(r,selected),{verified:'TEST ONLY',code:'TEST'});assert.equal(accessCode(r,selected),'');
