@@ -23,7 +23,7 @@
         const variant=make('li',null,variants), sent=row.deliveries.filter(x=>x.path===entry.path);
         make('span',entry.lang.toUpperCase()+' · ',variant);
         const link=make('a',entry.path,variant);
-        link.href=entry.path;link.target='_blank';link.rel='noopener noreferrer';
+        link.href=entry.url||entry.path;link.target='_blank';link.rel='noopener noreferrer';
         if(sent.length){
           for(const delivery of sent)make('div','SMS · '+time.format(new Date(delivery.sentAt))+' · '+(delivery.recipientLast3?'••• '+delivery.recipientLast3:'příjemce nedoložen'),variant);
         }else if(row.sendStatus==='sent')make('span',' · bez potvrzeného odeslání v této jazykové verzi',variant);

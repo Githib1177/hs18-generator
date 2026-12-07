@@ -14,6 +14,8 @@ import {alfredDetails} from '../lib/wallet-pass.js';
 import {walletConfig,getWalletObject} from '../lib/google-wallet.js';
 import {redis,passKey,lockKey} from '../lib/wallet-store.js';
 import {digest,shortId,shortUrls,targets,recoverPreparation} from '../lib/dispatch-preparation.js';
+import domains from '../lib/guest-domains.cjs';
+const {MESSENGER_ORIGIN,LEGACY_MESSENGER_ORIGIN}=domains;
 import {assertActiveReference} from '../lib/cancellation-guard.js';
 import {createOwnerLinksHandler} from '../lib/owner-links.js';
 import {createOwnerPlainSms} from '../lib/owner-plain-sms.js';
@@ -62,7 +64,7 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
     await assertActiveReference(store,input.stayHash);
     const id=b.preparationId===undefined?randomUUID():b.preparationId;if(!uuid(id))return res.status(400).json({error:'Neplatné stabilní ID přípravy.'});
     await hold(prefix+id+':prepare-lock');
-    const bind=()=>isAuthenticatedManager(req)&&b.guestReference?bindGuestReference(store,shortId(id),{...b.guestReference,guestName:input.history.guestName,createdAt:record.createdAt}):undefined;
+     const bind=()=>isAuthenticatedManager(req)&&b.guestReference?bindGuestReference(store,shortId(id),{...b.guestReference,guestName:input.history.guestName,createdAt:record.createdAt,shortOrigin:record.shortOrigin||LEGACY_MESSENGER_ORIGIN}):undefined;
     const oldRaw=await store(['GET',prefix+id]);let record=oldRaw?JSON.parse(oldRaw):null;
     if(record){
      if(record.requestHash!==input.requestHash)return res.status(409).json({error:'Stejné ID přípravy nesmí změnit pobyt ani obsah.'});
@@ -72,7 +74,7 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
      if(!['wallet_ready'].includes(record.phase)&&record.recovery!=='wallet_not_started')return res.status(202).json({ok:false,status:'preparation_unknown',id,recovery:record.recovery});
     }else{
      if((await check(registry.contextOf({context:input.context}))).duplicate)return res.status(409).json({error:'Původní pokus už existuje. Nejprve ověřte jeho výsledek.'});
-     record={...input,id,shortId:shortId(id),createdAt:Date.now(),phase:'wallet_pending',contractVersion:b.preparationId?2:1};
+      record={...input,id,shortId:shortId(id),shortOrigin:MESSENGER_ORIGIN,createdAt:Date.now(),phase:'wallet_pending',contractVersion:b.preparationId?2:1};
      if(await store(['SET',prefix+id,JSON.stringify(record),'EX',lifetime,'NX'])!=='OK')throw Error('Preparation intent not saved');
     }
     if(record.phase!=='wallet_ready'){
@@ -81,7 +83,7 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
      if(!/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(w.body.guestToken||'')||w.body.state!==(record.context.state==='done'?'ready':'pending')||!w.body.revision)throw Error('Google nepotvrdil správný stav karty.');
      record={...record,phase:'wallet_ready',passId:w.body.passId,walletRevision:w.body.revision,walletState:w.body.state,targets:targets(record,w.body.guestToken)};await save(record);
     }
-    const link=await invoke(linkHandler,fromManagerPreparation({...req,headers:req.headers,body:{id:record.shortId,urls:record.targets}}));
+     const link=await invoke(linkHandler,fromManagerPreparation({...req,headers:req.headers,shortLinkOrigin:record.shortOrigin||LEGACY_MESSENGER_ORIGIN,body:{id:record.shortId,urls:record.targets}}));
     if(link.code!==200)return res.status(link.code).json({...link.body,id,status:'preparation_unknown'});
     await bind();record={...record,phase:'prepared',urls:link.body.urls};await save(record);return res.status(200).json(prepared(record));
    }

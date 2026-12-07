@@ -6,10 +6,10 @@ el('build').onclick=async()=>{
  try{
   const alf=el('alf').value.trim().toUpperCase(),apt=el('apt').value,door=el('door').value.trim(),submitted=signature();
   if(!/^[A-Z0-9]{6}$/.test(alf)||! /^[1-4]$/.test(apt)||! /^\d{4}$/.test(door)||!el('verified').checked)throw Error('Zkontrolujte kód Alfréda, apartmán, čtyřmístný PIN a potvrzení ověření.');
-  const urls={};for(const lang of ['cs','en','de']){const u=new URL('https://hillside18-guest-portal.vercel.app/');u.searchParams.set('alf',alf);u.searchParams.set('apt',apt);if(lang!=='cs')u.searchParams.set('lang',lang);u.searchParams.set('done','1');u.searchParams.set('door',door);urls[lang]=u.href;}
+  const urls={};for(const lang of ['cs','en','de']){const u=new URL('https://guest.hillside18.cz/');u.searchParams.set('alf',alf);u.searchParams.set('apt',apt);if(lang!=='cs')u.searchParams.set('lang',lang);u.searchParams.set('done','1');u.searchParams.set('door',door);urls[lang]=u.href;}
   const r=await fetch('/api/guest-link',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})}),d=await r.json();if(!r.ok)throw Error(d.error||'Odkaz se nepodařilo připravit.');
   if(signature()!==submitted)throw Error('Údaje se mezitím změnily. Připravte odkaz znovu.');
-  for(const lang of ['cs','en','de']){const u=new URL(d.urls?.[lang]);if(u.origin!=='https://hs18-generator.vercel.app'||!/^\/s\/[A-Za-z0-9_-]{22}(\/(en|de))?$/.test(u.pathname)||u.search||u.hash)throw Error('Neplatný krátký odkaz.');}
+  for(const lang of ['cs','en','de']){const u=new URL(d.urls?.[lang]);if(!['https://messenger.hillside18.cz','https://hs18-generator.vercel.app'].includes(u.origin)||!/^\/s\/[A-Za-z0-9_-]{22}(\/(en|de))?$/.test(u.pathname)||u.search||u.hash)throw Error('Neplatný krátký odkaz.');}
   el('result').textContent=['CZ: '+d.urls.cs,'EN: '+d.urls.en,'DE: '+d.urls.de].join('\n');el('status').textContent='Odkaz s PINem připraven. Odesláno 0 zpráv. Wallet ani TapHome se nezměnily.';
  }catch(e){el('status').textContent=e.message;}finally{el('build').disabled=false;}
 };

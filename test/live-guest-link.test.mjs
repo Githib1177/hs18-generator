@@ -44,3 +44,31 @@ test('existing URL keeps the original same-stay binding and refreshes payment an
  assert.equal(url.searchParams.get('unpaid'),'1');assert.equal(url.searchParams.has('door'),false);
  change({statusId:'7'});res=await open();assert.equal(res.code,410);assert.equal(res.headers.Location,undefined);
 });
+test('new Messenger and guest aliases open the same stay while the old URL still works',async()=>{
+ const {store,reader,change}=fixture();
+ await bindGuestReference(store,sid,guestReference(reservation,stay));
+ const handler=createGuestLinkHandler({store,reader,env:{VERCEL_ENV:'production'}});
+ const call=async(headers,query={})=>{
+  const res=reply();
+  await handler({method:'GET',headers,query:{id:sid,lang:'en',...query}},res);
+  return res;
+ };
+ const oldPortal='https://hillside18-guest-portal.vercel.app',newPortal='https://guest.hillside18.cz';
+ for(const [host,portal] of [['hs18-generator.vercel.app',oldPortal],['messenger.hillside18.cz',newPortal]]){
+  const redirect=await call({host});
+  assert.equal(redirect.code,302);
+  const landing=new URL(redirect.headers.Location);
+  assert.equal(landing.origin,portal);
+  assert.equal(landing.searchParams.get('ref'),sid);
+  const read=await call({origin:portal},{view:'1'});
+  assert.equal(read.code,200);
+  assert.equal(read.headers['Access-Control-Allow-Origin'],portal);
+  const current=new URL(read.body.url);
+  assert.equal(current.origin,portal);
+  assert.equal(current.searchParams.get('apt'),stay.apt);
+  assert.equal(current.hash,'#apt=1&wallet=SYNTHETIC');
+ }
+ assert.equal((await call({origin:'https://other.invalid'},{view:'1'})).code,403);
+ change({statusId:'7'});
+ for(const origin of [oldPortal,newPortal])assert.equal((await call({origin},{view:'1'})).code,410);
+});

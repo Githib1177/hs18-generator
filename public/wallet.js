@@ -38,7 +38,7 @@
   ++autoSequence;clearTimeout(refreshTimer);clear();q('walletRelease').value=localTime(event.detail?.releaseAt);q('walletExpires').value=localTime(event.detail?.expiresAt);loadedStay=event.detail||null;
   if(loadedStay?.alf){const stay=loadedStay;setTimeout(()=>syncLoaded(stay),0);}
  });
- window.hillsideWalletLink=url=>{if(!card||card.fingerprint!==fingerprint())return url;const parsed=new URL(url);if(parsed.origin!=='https://hillside18-guest-portal.vercel.app')return url;const hash=new URLSearchParams(parsed.hash.slice(1));hash.set('wallet',card.token);parsed.hash=hash.toString();return parsed.href;};
+ window.hillsideWalletLink=url=>{if(!card||card.fingerprint!==fingerprint())return url;const parsed=new URL(url);if(!['https://guest.hillside18.cz','https://hillside18-guest-portal.vercel.app'].includes(parsed.origin))return url;const hash=new URLSearchParams(parsed.hash.slice(1));hash.set('wallet',card.token);parsed.hash=hash.toString();return parsed.href;};
  q('walletLogin').addEventListener('submit',async event=>{
   event.preventDefault();
   const button=q('walletLoginButton');button.disabled=true;loginStarted=true;

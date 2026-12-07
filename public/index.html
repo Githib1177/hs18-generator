@@ -171,7 +171,7 @@
         </div>
         <div class="field">
           <label>Adresa portálu pro hosta</label>
-          <input id="baseUrl" value="https://hillside18-guest-portal.vercel.app/">
+          <input id="baseUrl" value="https://guest.hillside18.cz/">
           <div class="muted">Pro EN/DE se přidá <code>?lang=en</code>/<code>?lang=de</code>.</div>
         </div>
       </div>
@@ -306,7 +306,7 @@
     <div class="card">
       <div class="muted">
         Tip: do URL Link Builderu můžeš předvyplnit <code>alf</code>, <code>apt</code>, <code>lang</code>, <code>unpaid=1</code>, a volitelně <code>door</code>.<br>
-        Příklad (EN): <span class="pill">https://hillside18-guest-portal.vercel.app/?lang=en&amp;alf=…&amp;apt=2&amp;unpaid=1</span>
+        Příklad (EN): <span class="pill">https://guest.hillside18.cz/?lang=en&amp;alf=…&amp;apt=2&amp;unpaid=1</span>
       </div>
     </div>
   </div>
@@ -315,7 +315,7 @@
     // ==== KONSTANTY ====
     const SMS_API_URL = '/api/send-sms'; // stejný endpoint jako Link Builder
     const HISTORY_API_URL = '/api/history';
-    const SITE_CZ = 'https://hillside18-guest-portal.vercel.app/';
+    const SITE_CZ = 'https://guest.hillside18.cz/';
     function portalBase(value){
       const raw = (value || '').trim();
       if (!raw) return SITE_CZ;
@@ -849,7 +849,7 @@ Vielen Dank und einen angenehmen Aufenthalt!`;
         const result=await response.json();
         if(!response.ok)throw new Error(result.error||'Krátký odkaz se nepodařilo vytvořit.');
         if(signature()!==submitted)throw new Error('Údaje pobytu se změnily. Vytvořte odkaz znovu.');
-        for(const language of ['cs','en','de']){const parsed=new URL(result.urls?.[language]);if(parsed.origin!=='https://hs18-generator.vercel.app'||!/^\/s\/[A-Za-z0-9_-]{22}(\/(en|de))?$/.test(parsed.pathname)||parsed.search||parsed.hash)throw new Error('Server nevrátil platný krátký odkaz.');}
+        for(const language of ['cs','en','de']){const parsed=new URL(result.urls?.[language]);if(!['https://messenger.hillside18.cz','https://hs18-generator.vercel.app'].includes(parsed.origin)||!/^\/s\/[A-Za-z0-9_-]{22}(\/(en|de))?$/.test(parsed.pathname)||parsed.search||parsed.hash)throw new Error('Server nevrátil platný krátký odkaz.');}
         urlCS=result.urls.cs;urlEN=result.urls.en;urlDE=result.urls.de;
         document.dispatchEvent(new Event('hillside:links-changed'));
       }catch(error){el('walletStatus').textContent=error.message;return false;}

@@ -77,7 +77,7 @@ test('owner dashboard fetches read-only and opens the original short guest URL w
  try{
   window.eval(script);doc.getElementById('ownerLinks').open=true;
   await new Promise(r=>setTimeout(r,25));
-  const a=[...doc.querySelectorAll('#ownerLinkRows a')].find(a=>a.getAttribute('href')===f.a.path);
+  const a=[...doc.querySelectorAll('#ownerLinkRows a')].find(a=>new URL(a.href).pathname===f.a.path);
   assert.equal(a.href,'https://hs18-generator.vercel.app'+f.a.path);assert.match(a.rel,/noreferrer/);
   assert.match(doc.getElementById('ownerLinkRows').textContent,/Připraven, neodeslán/);
   assert.equal(doc.querySelector('#ownerLinkRows guest'),null);
