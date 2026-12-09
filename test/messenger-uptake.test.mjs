@@ -14,16 +14,15 @@ function setup({selected=exact,note=makeNote(selected),now='2026-11-06T02:00:00Z
  const calls=[],q={...selected,...sourceMismatch};
  const room='<reservation><comId>'+q.id+'</comId><resId>'+q.resId+'</resId><voucher>'+q.voucher+'</voucher><term><from>'+rawFrom+'</from><to>'+rawTo+'</to></term><status><statusId>'+status+'</statusId></status><object><name>Apt'+q.apt+'</name></object><guest><gueId>900001</gueId><firstName>SYNTHETIC_GUEST</firstName><phone>'+SYNTHETIC_PHONE+'</phone></guest><contactPerson><phone>'+SYNTHETIC_PHONE+'</phone></contactPerson><alfredCode>'+SYNTHETIC_ALF+'</alfredCode><note><![CDATA['+note+']]></note></reservation>';
  const booking={hotId:763519,resId:Number(q.resId),voucher:q.voucher,commissions:[{comId:Number(q.id),termFrom:rawFrom.replace(' ','T'),termTo:rawTo.replace(' ','T'),completeCheckin:checkin,guests:[{gueId:900001,hasCompleteInfo:checkin}]}]};
- const account={resId:Number(q.resId),groupAccount:{total:100,paid:paid?100:0,needPay:!paid,items:[{comId:Number(q.id),owner:{type:'guest',id:900001},price:100,paid:paid?100:0,count:1}]}};
  const env={PREVIO_API_KEY:'synthetic-only',VERCEL_GIT_COMMIT_SHA:'a'.repeat(40)};
  if(override)env.HILLSIDE_OWNER_ARRIVAL_OVERRIDE=JSON.stringify(override);
- const reader=createPrevioReader({env,now:()=>new Date(now),ownerDecisions:override?undefined:ownerDecisions,fetcher:async(url,options)=>{
+ const reader=createPrevioReader({env,now:()=>new Date(now),readPayment:async()=>({settled:paid}),ownerDecisions:override?undefined:ownerDecisions,fetcher:async(url,options)=>{
   calls.push({url,method:options.method,redirect:options.redirect});
   assert.equal(options.redirect,'error');assert.ok(options.signal instanceof AbortSignal);
   if(url==='https://api.previo.app/x1/hotel/get'){assert.equal(options.method,'POST');return {ok:true,text:async()=>'<hotel><hotId>'+hotel+'</hotId><isTest>false</isTest></hotel>'};}
   if(url==='https://api.previo.app/x1/hotel/searchReservations'){assert.equal(options.method,'POST');return {ok:true,text:async()=>'<reservations>'+room.repeat(roomCount)+'</reservations>'};}
-  assert.equal(options.method,'GET');assert.ok(url==='https://api.previo.app/rest/reservation?resId='+selected.resId||url==='https://api.previo.app/rest/account?resId='+selected.resId,'only original read URLs');
-  return {ok:!restDenied,status:restDenied?403:200,text:async()=>JSON.stringify(url.includes('/account?')?account:booking)};
+  assert.equal(options.method,'GET');assert.equal(url,'https://api.previo.app/rest/reservation?resId='+selected.resId);
+  return {ok:!restDenied,status:restDenied?403:200,text:async()=>JSON.stringify(booking)};
  }});
  return {reader,calls,selected};
 }

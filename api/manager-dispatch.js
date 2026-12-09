@@ -1,7 +1,7 @@
 import {authenticateManager,isAuthenticatedManager} from '../lib/hall3000-manager-auth.js';
 import {createCancellationHandler} from '../lib/cancellation-handler.js';
 import {createManagerHistoryHandler} from '../lib/manager-history-handler.js';
-import {createPrevioReader} from '../lib/previo-reservations.js';
+import {createPrevioReader,recordGuestPayment,savedGuestPayment} from '../lib/previo-reservations.js';
 import {randomUUID} from 'node:crypto';
 import {guestReference,bindGuestReference,checkedOriginal} from '../lib/live-guest-link.js';
 import {isAuthorized} from './_wallet-auth.js';
@@ -147,7 +147,7 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
   finally{for(const {key,claim} of locks.reverse())try{await store(['EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",1,key,claim]);}catch{}}
  };
 }
-const managerActions = new Set(['prepare','send','retry','owner-send','status','reconcile','reconcile-prepare','cancel','cancellation-status','history','probe','link-audit','link-bind','owner-link-readback','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status']);
+const managerActions = new Set(['prepare','send','retry','owner-send','status','reconcile','reconcile-prepare','cancel','cancellation-status','history','probe','payment-update','payment-status','link-audit','link-bind','owner-link-readback','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status']);
 
 export function createEndpoint({
  dispatch = createManagerDispatchHandler(),
@@ -164,7 +164,7 @@ export function createEndpoint({
   send:(req,body)=>invoke(sendOwnerPlain,{...req,body})});
  return async function handler(req,res) {
  if(req.method !== 'POST' || !Object.hasOwn(req.body || {}, 'signature')){
-  if(env.VERCEL_ENV==='production'&&['prepare','send','retry','owner-send','reconcile-prepare','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status'].includes(req.body?.action))
+  if(env.VERCEL_ENV==='production'&&['prepare','send','retry','owner-send','reconcile-prepare','payment-update','payment-status','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status'].includes(req.body?.action))
    return res.status(401).json({ok:false,reason:'signed_manager_required'});
   return dispatch(req,res);
  }
@@ -175,6 +175,16 @@ export function createEndpoint({
  if(!managerActions.has(action)) return res.status(400).json({ok:false,reason:'unsupported_manager_operation'});
  if(['owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status'].includes(action)) return plain(manager,res);
  if(action === 'probe') return res.status(200).json({ok:true,status:'ready',deployment:env.VERCEL_GIT_COMMIT_SHA||null});
+ if(action==='payment-update'||action==='payment-status'){
+  const {reservation,guestPayment}=manager.body;
+  try{
+   if(action==='payment-update')await recordGuestPayment(reservation,guestPayment,linkStore);
+   const payment=reservation?await savedGuestPayment(reservation,linkStore):null;
+   return res.status(200).json({ok:true,deployment:env.VERCEL_GIT_COMMIT_SHA||null,
+     guest_payment_settled:payment?.settled??null,guest_due_minor:payment?.dueMinor??null,
+     currency_id:payment?.currencyId??null,payment_source:payment?'previo.accountDetail':null});
+  }catch{return res.status(503).json({ok:false,reason:'payment_projection_unavailable'});}
+ }
  if(action === 'history') return historyRead({...manager,method:'GET',query:manager.body.reservation},res);
  if(action === 'owner-link-readback'){
   if(!manager.body.reservation)return res.status(400).json({ok:false,reason:'exact_reservation_required'});
@@ -193,13 +203,14 @@ export function createEndpoint({
  if(action === 'prepare'){
   const b=manager.body;
   try{
-   const stay=await reader.detail(b.reservation||{});
-   if(typeof stay.checkinComplete!=='boolean'||typeof stay.paymentComplete!=='boolean')throw Error('Unknown state');
-   const state=stay.checkinComplete?(stay.paymentComplete?'done':'unpaid'):(stay.paymentComplete?'paid':'none');
-   if(!stay.alf || !stay.guestAlf || stay.apt!==String(b.apt) || state!==b.state ||
+   const stay=await reader.detail(b.reservation||{},{paymentObservation:b.guestPayment});
+   if(!stay.alf || !stay.guestAlf || stay.apt!==String(b.apt) ||
       Date.parse(stay.startsAt)!==Date.parse(b.startsAt) || Date.parse(stay.expiresAt)!==Date.parse(b.expiresAt) ||
       Date.parse(stay.releaseAt)!==Date.parse(b.releaseAt) ||
-      (state==='done' && (stay.accessConfirmed!==true || stay.accessCode!==b.door)))throw Error('Current stay differs');
+      // P8: only PIN preparation needs settled guest debt, check-in and matching verified access.
+      (b.state==='done' && (b.guestPayment?.settled!==true || stay.checkinComplete!==true ||
+                           stay.accessConfirmed!==true || stay.accessCode!==b.door)))throw Error('Current stay differs');
+   if(b.guestPayment)await recordGuestPayment(b.reservation,b.guestPayment,linkStore);
    manager.body.alf=stay.alf;
    manager.body.guestName=stay.guestName;
    manager.body.guestReference=guestReference(b.reservation,stay);

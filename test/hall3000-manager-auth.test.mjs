@@ -71,6 +71,38 @@ test('signed endpoint reuses existing preparation, send, history, and cancellati
   ['history','GET','history'],['cancellation','POST','cancel'],['cancellation','GET','cancellation-status']
  ]);
 });
+test('signed arrival link preparation works before the manager can confirm payment or check-in',async()=>{
+ const reservation={id:'123',resId:'456',apt:'2',voucher:'fixture',arrival:'2026-11-16',departure:'2026-11-18'};
+ const terms={startsAt:'2026-11-16T15:00:00Z',releaseAt:'2026-11-16T15:00:00Z',expiresAt:'2026-11-18T09:00:00Z'};
+ const storage=new Map();
+ const store=async ([cmd,key,num,paymentKey,raw,observedAt])=>{
+  if(cmd==='GET')return storage.get(key)??null;
+  assert.equal(cmd,'EVAL');assert.equal(num,1);
+  const old=storage.get(paymentKey);
+  if(!old||JSON.parse(old).observedAt<observedAt)storage.set(paymentKey,raw);
+  return 1;
+ };
+ const handler=createEndpoint({
+  linkStore:store, env:{VERCEL_ENV:'production',HILLSIDE_MANAGER_DISPATCH_PUBLIC_KEY:published},
+  reader:{detail:async()=>({...reservation,...terms,alf:'ROOM01',guestAlf:'GROUP01',
+       checkinComplete:null,paymentComplete:null,accessConfirmed:false})},
+  dispatch:(request,response)=>response.status(200).json({prepared:request.body.trigger})
+ });
+ const out=()=>({setHeader(){},status(code){this.code=code;return this;},json(data){this.data=data;}});
+ const run=async(req)=>{const r=out();await handler(envelope(req,Date.now()),r);return r;};
+ assert.equal((await run({action:'prepare',trigger:'d2',state:'none',apt:'2',reservation,...terms})).code,200);
+ const snapshot={settled:false,dueMinor:130000,currencyId:1,observedAt:'2026-11-16T12:00:01Z'};
+ await run({action:'payment-update',reservation,guestPayment:snapshot});
+ await run({action:'payment-update',reservation,guestPayment:{...snapshot,settled:true,observedAt:'2026-11-16T12:00:00Z'}});
+ const observed=(await run({action:'payment-status',reservation})).data;
+ assert.equal(observed.guest_due_minor,130000);
+ assert.equal(observed.guest_payment_settled,false);
+ assert.equal(observed.payment_source,'previo.accountDetail');
+ assert.equal((await run({action:'prepare',state:'done',apt:'2',reservation,...terms,guestPayment:snapshot})).code,409);
+ const rejected=out();
+ await handler({method:'POST',body:{action:'payment-update',reservation,guestPayment:snapshot}},rejected);
+ assert.equal(rejected.code,401);
+});
 test('changed payload, changed time, wrong key, stale or future are rejected',()=>{
  const req=envelope({action:'prepare'});
  for(const bad of [
