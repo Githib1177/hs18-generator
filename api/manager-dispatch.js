@@ -7,7 +7,7 @@ import {guestReference,bindGuestReference,checkedOriginal} from '../lib/live-gue
 import {isAuthorized} from './_wallet-auth.js';
 import wallet from './wallet.js';
 import guestLink,{fromManagerPreparation} from './guest-link.js';
-import sendSms, {sendAuthorizedAttempt,sendOwnerPlain,prepareText,smsLength} from './send-sms.js';
+import sendSms, {sendArrivalWithExistingLink,sendAuthorizedAttempt,sendOwnerPlain,prepareText,smsLength} from './send-sms.js';
 import history from './history.js';
 import registry from '../lib/registry.cjs';
 import {alfredDetails} from '../lib/wallet-pass.js';
@@ -91,19 +91,21 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
    const raw=await store(['GET',prefix+b.id]);if(!raw)return res.status(404).json({error:'Příprava nebyla nalezena.'});
    const original=JSON.parse(raw);
    if(['send','retry','owner-send','reconcile-prepare'].includes(b.action))await assertActiveReference(store,registry.contextOf({context:original.context}).stay);
-   let record=await recover(original,b.action==='reconcile-prepare');
+   const reuse=b.reuseForArrival===true;
+   const record=reuse?original:await recover(original,b.action==='reconcile-prepare');
    if(b.action==='reconcile-prepare'){
     if(record.phase==='prepared'||record.phase==='wallet_ready'){await save(record);return res.status(200).json(record.phase==='prepared'?prepared(record):{ok:false,status:'wallet_ready_link_missing',id:record.id,recovery:record.recovery});}
     return res.status(202).json({ok:false,status:'preparation_unknown',id:record.id,recovery:record.recovery});
    }
    if(record.walletBody&&record.phase!=='prepared')return res.status(202).json({ok:false,status:'preparation_unknown',id:record.id,recovery:record.recovery});
-   const context=registry.contextOf({context:record.context}),originalKey=prefix+b.id,rootReceipt=JSON.parse(await store(['GET',originalKey+':receipt'])||'null');
+   const sendContext=reuse?{...record.context,state:'none'}:record.context;
+   const context=registry.contextOf({context:sendContext}),originalKey=prefix+b.id,rootReceipt=JSON.parse(await store(['GET',originalKey+':receipt'])||'null');
    const kind=b.action==='retry'?'retry':b.action==='owner-send'?'owner':b.attemptKind;
    if(kind!==undefined&&!['retry','owner'].includes(kind))return res.status(400).json({error:'Neplatný druh pokusu.'});
    const ownerId=kind==='owner'?b.recheck?.grantId||b.grantId:null;
    if(kind==='owner'&&(typeof ownerId!=='string'||ownerId.length<8||ownerId.length>200))return res.status(400).json({error:'Chybí stabilní konkrétní pokyn vlastníka.'});
    const authorizationHash=kind==='owner'?digest(ownerId):null;
-   const remoteBase=kind==='retry'?prefix+'retry:'+digest(context.key):kind==='owner'?prefix+'owner:'+digest(context.key)+':'+authorizationHash:originalKey;
+   const remoteBase=kind==='retry'?prefix+'retry:'+digest(context.key):kind==='owner'?prefix+'owner:'+digest(context.key)+':'+authorizationHash:reuse?prefix+'arrival:'+digest(context.key):originalKey;
    const attemptKey=remoteBase+':attempt',receiptKey=remoteBase+':receipt';let receipt=JSON.parse(await store(['GET',receiptKey])||'null');
    const sending=['send','retry','owner-send'].includes(b.action);
    if(sending&&!receipt){
@@ -113,18 +115,22 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
     const phone=String(b.to||'').replace(/[\s()-]/g,'').replace(/^00/,'+'),text=prepareText(b.text);
     if(!/^\+\d{8,15}$/.test(phone)||!text||smsLength(text)>459)return res.status(400).json({error:'Neplatný příjemce nebo SMS.'});
     const links=text.match(/https?:\/\/\S+/g)||[];
-    if(links.length!==1||links[0]!==record.urls[record.lang])return res.status(400).json({error:'SMS musí obsahovat právě připravený odkaz ve správném jazyce.'});
-    await holdWallet(record);
-    const pass=JSON.parse(await store(['GET',passKey(record.passId)])||'null');
-    if(!pass||!record.walletRevision||pass.revision!==record.walletRevision||pass.state!==record.walletState||pass.busyUntil>Date.now()||pass.expiresAt<=Date.now())return res.status(409).json({error:'Karta se změnila nebo není ověřená a platná. Nic nebylo odesláno.'});
+    const knownLinks=reuse?Object.values(record.urls):[record.urls[record.lang]];
+    if(links.length!==1||!knownLinks.includes(links[0]))return res.status(400).json({error:'SMS musí obsahovat právě připravený odkaz ve správném jazyce.'});
+    if(!reuse){
+     await holdWallet(record);
+     const pass=JSON.parse(await store(['GET',passKey(record.passId)])||'null');
+     if(!pass||!record.walletRevision||pass.revision!==record.walletRevision||pass.state!==record.walletState||pass.busyUntil>Date.now()||pass.expiresAt<=Date.now())return res.status(409).json({error:'Karta se změnila nebo není ověřená a platná. Nic nebylo odesláno.'});
+    }
     let grant=null;
     if(kind){
-     const proof=b.recheck||{},originalAttempt=JSON.parse(await store(['GET',originalKey+':attempt'])||'null'),origin=rootReceipt||originalAttempt;
+     const proof=b.recheck||{},attemptBase=reuse?prefix+'arrival:'+digest(context.key):originalKey;
+     const originalAttempt=JSON.parse(await store(['GET',attemptBase+':attempt'])||'null'),originalReceipt=reuse?JSON.parse(await store(['GET',attemptBase+':receipt'])||'null'):rootReceipt,origin=originalReceipt||originalAttempt;
      if(!origin||!origin.operationId||!origin.bindingHash||proof.originalOperationId!==origin.operationId||proof.bindingHash!==origin.bindingHash||!hex(proof.bindingHash)||!hex(proof.evidenceHash)||!fresh(proof.checkedAt)||typeof proof.operationId!=='string'||!proof.operationId||origin.messageHash!==digest(text)||origin.recipientHash!==digest(phone))return res.status(409).json({error:'Chybí čerstvý odpovídající původní guard/reconcile doklad.'});
      if(kind==='retry'){
       if(proof.kind!=='local_sms_retry'||proof.noConfirmedSend!==true||await store(['GET',prefix+'owner:'+digest(context.key)]))return res.status(409).json({error:'Automatický opravný pokus není povolen.'});
-      if(rootReceipt?.result?.ok)return res.status(409).json({error:'Původní SMS již byla přijata.'});
-      if(!rootReceipt&&Date.now()-originalAttempt.at<120000)return res.status(409).json({error:'Původní serverový pokus ještě nemusí být ukončen.'});
+      if(originalReceipt?.result?.ok)return res.status(409).json({error:'Původní SMS již byla přijata.'});
+      if(!originalReceipt&&Date.now()-originalAttempt.at<120000)return res.status(409).json({error:'Původní serverový pokus ještě nemusí být ukončen.'});
       const entries=(await store(['HVALS',registry.EVENTS])||[]).map(x=>JSON.parse(x));
       if(entries.some(x=>x.stay===context.stay&&x.stage===context.stage&&['accepted','reported_success'].includes(x.status)))return res.status(409).json({error:'Sdílená historie potvrzuje odeslání. Druhý automatický pokus je zakázaný.'});
      }else if(proof.kind!=='owner_sms'||!fresh(proof.checkedAt)||!Number.isFinite(Date.parse(proof.expiresAt))||Date.parse(proof.expiresAt)<=Date.now())return res.status(409).json({error:'Konkrétní pokyn vlastníka není platný.'});
@@ -134,8 +140,10 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
     const meta={at:Date.now(),operationId:kind?b.recheck.operationId:b.operationId,bindingHash:kind?b.recheck.bindingHash:b.bindingHash,messageHash:digest(text),recipientHash:digest(phone)};
     if(await store(['SET',attemptKey,JSON.stringify(meta),'NX'])!=='OK')return res.status(409).json({status:'pending',error:'Pokus již běží.'});
     if(kind==='owner')await store(['SET',prefix+'owner:'+digest(context.key),authorizationHash]);
-    const sent=await invoke(kind?authorizedSmsHandler:smsHandler,{...req,headers,body:{to:phone,text,context:record.context,mode:kind==='owner'?'owner':'automatic'}},grant);
-    receipt={...meta,http:sent.code,result:sent.body,history:{...record.history,phone},historySaved:false};await store(['SET',receiptKey,JSON.stringify(receipt),'EX',lifetime]);
+    const sender=reuse?sendArrivalWithExistingLink:kind?authorizedSmsHandler:smsHandler;
+    const sent=await invoke(sender,{...req,headers,body:{to:phone,text,context:record.context,mode:kind==='owner'?'owner':'automatic'}},grant);
+    const historyRecord=reuse?{...record.history,state:'none',door:'',phone}:{...record.history,phone};
+    receipt={...meta,http:sent.code,result:sent.body,history:historyRecord,historySaved:false};await store(['SET',receiptKey,JSON.stringify(receipt),'EX',lifetime]);
    }
    if(!receipt){const started=await store(['GET',attemptKey]);return res.status(200).json(!started&&!kind?prepared(record):{ok:false,status:started?'unknown':'prepared',id:record.id});}
    if(b.action!=='status'&&receipt.result?.ok&&!receipt.historySaved){

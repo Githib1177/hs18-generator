@@ -24,7 +24,7 @@ export const ERR_MAP = {
   7:'Duplicitní ověřovací údaj',8:'Chyba databáze SMS brány',9:'Nedostatečný kredit nebo denní limit',
   10:'Neplatné telefonní číslo',11:'Prázdný text zprávy',12:'Zpráva je příliš dlouhá; zkraťte ji na nejvýše 459 SMS znaků',13:'Neplatné číslo odesílatele'
 };
-async function send(req, res, managerGrant=null, standaloneOwner=false) {
+async function send(req, res, managerGrant=null, standaloneOwner=false, reusedArrival=false) {
   if (req.method !== 'POST') return res.status(405).json({error:'Method not allowed'});
   if(!isAuthorized(req,res))return res.status(401).json({ok:false,error:'Přihlaste se k odeslání SMS.'});
   const {to,text} = req.body || {};
@@ -45,6 +45,7 @@ async function send(req, res, managerGrant=null, standaloneOwner=false) {
     try{
       context=contextOf(req.body);const actual=await contextFromMessage(text);
       if(!actual||actual.stay!==context.stay||actual.state!==context.state||actual.apt!==context.apt)throw new Error('Text neodpovídá aktuálním údajům. Vytvořte odkaz znovu.');
+      if(reusedArrival)context=contextOf({context:{...req.body.context,state:'none'}});
       context.shortPath=actual.shortPath;
     }catch(error){return res.status(400).json({ok:false,error:error.message});}
   }else{
@@ -97,6 +98,7 @@ async function send(req, res, managerGrant=null, standaloneOwner=false) {
 
 // Internal server-only entry point. HTTP request bodies cannot supply this grant.
 export async function sendAuthorizedAttempt(req,res,grant){return send(req,res,grant);}
+export async function sendArrivalWithExistingLink(req,res,grant){return send(req,res,grant,false,true);}
 // Only the signed, verified stay-specific owner dispatcher calls this entry.
 export async function sendOwnerPlain(req,res){
   if(!isAuthenticatedManager(req))return res.status(401).json({ok:false,reason:'signed_manager_required'});

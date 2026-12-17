@@ -69,6 +69,25 @@ test('authentication, preview, missing dates, future release and Google failure 
  for(const change of [{expiresAt:null},{operatorConfirmed:false},{accessConfirmed:false},{state:'bad'},{releaseAt:new Date(Date.now()+4*86400000).toISOString()}])assert.ok((await s.call({...s.prepare(),...change})).code>=400);
  s.setGoogleDown(true);assert.equal((await s.call(s.prepare())).code,503);assert.equal(s.sends(),0);assert.ok(![...s.strings.keys()].some(k=>k.startsWith('hs18:guest-link:')));
 });
+test('arrival SMS reuses an existing ready link after the access SMS, without writing the Wallet or link',async t=>{
+ const s=setup(t),prepared=await s.call(s.prepare('done'));
+ assert.equal(prepared.code,200);
+ assert.equal((await s.call(s.sending(prepared))).body.status,'accepted');
+ const before=[...s.strings].filter(([key])=>/wallet|guest-link/i.test(key));
+ const objects=structuredClone(s.objects),request={...s.sending(prepared),reuseForArrival:true,text:'Arrival: '+prepared.body.urls.en};
+ const status=await s.call({action:'status',id:prepared.body.id,reuseForArrival:true});
+ assert.equal(status.body.status,'prepared');
+ const result=await s.call(request);
+ assert.equal(result.body.status,'accepted');
+ assert.equal(result.body.historySaved,true);
+ assert.equal(s.sends(),2);
+ s.restart();
+ assert.equal((await s.call(request)).body.status,'accepted');
+ assert.equal(s.sends(),2);
+ assert.deepEqual([...s.strings].filter(([key])=>/wallet|guest-link/i.test(key)),before);
+ assert.deepEqual(s.objects,objects);
+});
+
 test('concurrent send and restart do not duplicate; history failure is repaired without sending again',async t=>{
  const s=setup(t),p=await s.call(s.prepare());s.setHistoryDown(true);
  const responses=await Promise.all([s.call(s.sending(p)),s.call(s.sending(p))]);assert.equal(s.sends(),1);assert.ok(responses.some(r=>r.body.status==='accepted'));assert.ok(responses.some(r=>r.code===409));
