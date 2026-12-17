@@ -77,7 +77,7 @@ async function send(req, res, managerGrant=null, standaloneOwner=false, reusedAr
   for (const number of numbers) {
     try {
       // Never retry an ambiguous send: the provider may already have accepted it.
-      const query = new URLSearchParams({action:'send_sms',login,password,number,message,data_code:'7bit'});
+      const query = new URLSearchParams({action:'send_sms',login,password,number,message,data_code:'7bit',delivery_report:'1'});
       const response = await fetch(endpoint+'?'+query, {signal:AbortSignal.timeout(15000)});
       const raw = await response.text();
       const match = raw.match(/<err>\s*(-?\d+)\s*<\/err>/);

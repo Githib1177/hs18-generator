@@ -19,6 +19,7 @@ const {MESSENGER_ORIGIN,LEGACY_MESSENGER_ORIGIN}=domains;
 import {assertActiveReference} from '../lib/cancellation-guard.js';
 import {createOwnerLinksHandler} from '../lib/owner-links.js';
 import {createOwnerPlainSms} from '../lib/owner-plain-sms.js';
+import {smsDelivery} from '../lib/sms-delivery.js';
 
 const prefix='hs18:manager-dispatch:v1:',lifetime=180*86400;
 const uuid=id=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
@@ -165,6 +166,7 @@ export function createEndpoint({
  reader = createPrevioReader(),
  linkStore = redis,
  plainOwnerSms,
+ delivery = smsDelivery,
  env=process.env
 }={}){
  const plain=plainOwnerSms||createOwnerPlainSms({store:linkStore,reader,prepareText,smsLength,
@@ -194,6 +196,12 @@ export function createEndpoint({
   }catch{return res.status(503).json({ok:false,reason:'payment_projection_unavailable'});}
  }
  if(action === 'history') return historyRead({...manager,method:'GET',query:manager.body.reservation},res);
+ if(action === 'status' && manager.body.readDelivery === true){
+  const original=await invoke(dispatch,manager);
+  const sent=original.body?.result?.results?.find(item=>item.ok && item.sms_id);
+  const readback=await delivery(sent,env);
+  return res.status(original.code).json({...original.body,...readback});
+ }
  if(action === 'owner-link-readback'){
   if(!manager.body.reservation)return res.status(400).json({ok:false,reason:'exact_reservation_required'});
   return ownerLinks({...manager,method:'GET'},res,{exact:manager.body.reservation,query:{}});
