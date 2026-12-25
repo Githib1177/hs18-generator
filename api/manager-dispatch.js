@@ -14,7 +14,7 @@ import registry from '../lib/registry.cjs';
 import {alfredDetails,walletStateAt} from '../lib/wallet-pass.js';
 import {moveScheduledWalletRelease,scheduledWalletRelease} from '../lib/wallet-release.js';
 import {walletConfig,getWalletObject} from '../lib/google-wallet.js';
-import {redis,passKey,lockKey} from '../lib/wallet-store.js';
+import {redis,stayKey,passKey,lockKey} from '../lib/wallet-store.js';
 import {digest,shortId,shortUrls,targets,recoverPreparation} from '../lib/dispatch-preparation.js';
 import domains from '../lib/guest-domains.cjs';
 const {MESSENGER_ORIGIN,LEGACY_MESSENGER_ORIGIN}=domains;
@@ -170,6 +170,9 @@ export function createEndpoint({
  ownerLinks = createOwnerLinksHandler(),
  reader = createPrevioReader(),
  linkStore = redis,
+ walletUpdate = wallet,
+ walletRead = getWalletObject,
+ walletSettings = walletConfig,
  plainOwnerSms,
  delivery = smsDelivery,
  env=process.env
@@ -221,11 +224,11 @@ export function createEndpoint({
    let record=JSON.parse(await linkStore(['GET',stayKey(hash)])||'null');
    if(!record)return res.status(404).json({ok:false,reason:'existing_wallet_missing'});
    if(action==='wallet-refresh'){
-    const update=await invoke(wallet,{...manager,body:{action:'from-reservation',reservation}});
+    const update=await invoke(walletUpdate,{...manager,body:{action:'from-reservation',reservation}});
     if(update.code!==200)return res.status(update.code).json({ok:false,reason:'wallet_update_unconfirmed'});
     record=JSON.parse(await linkStore(['GET',stayKey(hash)])||'null');
    }
-   const config=walletConfig(),object=await getWalletObject(config.issuerId+'.'+record.passId,config);
+   const config=walletSettings(),object=await walletRead(config.issuerId+'.'+record.passId,config);
    const queued=await scheduledWalletRelease(linkStore,reservation);
    const timestamp=ms=>Number.isFinite(ms)?new Date(ms).toISOString():null;
    const pinPresent=object?.textModulesData?.some(field=>field.id==='door')||

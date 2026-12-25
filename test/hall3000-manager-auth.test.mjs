@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {generateKeyPairSync, sign} from 'node:crypto';
+import {createHash, generateKeyPairSync, sign} from 'node:crypto';
 import {authenticateManager, isAuthenticatedManager} from '../lib/hall3000-manager-auth.js';
 import {isAuthorized, createSessionCookie} from '../api/_wallet-auth.js';
 
@@ -128,4 +128,51 @@ test('existing browser session still works independently',()=>{
  } finally {
   delete process.env.HILLSIDE_WALLET_SESSION_SECRET;
  }
+});
+
+test('signed wallet readback and refresh address the same issuer card and report only PIN presence',async()=>{
+ const reservation={id:'123',resId:'456',apt:'3',voucher:'fixture',arrival:'2026-12-28',departure:'2027-01-01'};
+ const releaseAt=Date.parse('2026-12-28T11:00:00Z');
+ const id='123.fixture';
+ const roomAlf='ROOM01';
+ const roomHash=createHash('sha256').update(roomAlf).digest('hex');
+ const pin='9'.repeat(4);
+ let state='ready',updates=0;
+ const endpoint=createEndpoint({
+  env:{VERCEL_ENV:'production',HILLSIDE_MANAGER_DISPATCH_PUBLIC_KEY:published},
+  reader:{ownerLinkDetail:async exact=>{assert.deepEqual(exact,reservation);return {alf:roomAlf};}},
+  linkStore:async ([command,key])=>{
+   if(command==='ZSCORE')return updates?String(releaseAt):null;
+   assert.equal(command,'GET');assert.equal(key,'hs18:wallet:stay:'+roomHash);
+   return JSON.stringify({passId:'fixture',state,releaseAt});
+  },
+  walletSettings:()=>({issuerId:'123'}),
+  walletRead:async objectId=>{
+   assert.equal(objectId,id);
+   return {id,header:{defaultValue:{value:state==='ready'?pin:'3'}},
+    textModulesData:state==='ready'?[{id:'door',body:pin}]:[]};
+  },
+  walletUpdate:(request,response)=>{
+   assert.equal(isAuthenticatedManager(request),true);
+   assert.deepEqual(request.body,{action:'from-reservation',reservation});
+   updates++;state='pending';
+   return response.status(200).json({state});
+  }
+ });
+ const run=async (action,signed=true)=>{
+  const response={setHeader(){},status(code){this.code=code;return this;},json(data){this.data=data;}};
+  const body={action,reservation};
+  await endpoint(signed?envelope(body,Date.now()):{method:'POST',body},response);
+  return response;
+ };
+ assert.equal((await run('wallet-refresh',false)).code,401);
+ const before=await run('wallet-status');
+ assert.equal(before.code,200);assert.equal(before.data.pinPresent,true);assert.equal(updates,0);
+ assert.ok(!JSON.stringify(before.data).includes(pin));
+ const after=await run('wallet-refresh');
+ assert.equal(after.code,200);assert.equal(after.data.state,'pending');
+ assert.equal(after.data.pinPresent,false);
+ assert.equal(after.data.objectFingerprint,before.data.objectFingerprint);
+ assert.equal(after.data.scheduledReleaseAt,new Date(releaseAt).toISOString());
+ assert.equal(updates,1);
 });
