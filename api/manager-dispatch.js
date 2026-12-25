@@ -2,6 +2,7 @@ import {authenticateManager,isAuthenticatedManager} from '../lib/hall3000-manage
 import {createCancellationHandler} from '../lib/cancellation-handler.js';
 import {createManagerHistoryHandler} from '../lib/manager-history-handler.js';
 import {createPrevioReader,recordGuestPayment,savedGuestPayment} from '../lib/previo-reservations.js';
+import {recordOwnerArrival} from '../lib/owner-arrival-decisions.js';
 import {randomUUID} from 'node:crypto';
 import {guestReference,bindGuestReference,checkedOriginal} from '../lib/live-guest-link.js';
 import {isAuthorized} from './_wallet-auth.js';
@@ -57,7 +58,8 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
   const holdWallet=async record=>{record.recoveryLockClaim=await hold(lockKey(record.stayHash||registry.contextOf({context:record.context}).stay));};
   const save=record=>store(['SET',prefix+record.id,JSON.stringify(record),'EX',lifetime]);
   const recover=(record,reconcile=false)=>recoverPreparation(record,{store,getConfig,getObject,reconcile,holdWallet});
-  const prepared=r=>({ok:true,status:'prepared',id:r.id,urls:r.urls,walletState:r.walletState,recovery:r.recovery});
+  const prepared=r=>({ok:true,status:'prepared',id:r.id,urls:r.urls,walletState:r.walletState,recovery:r.recovery,
+   startsAt:r.walletBody?.startsAt,releaseAt:r.walletBody?.releaseAt,expiresAt:r.walletBody?.expiresAt});
   try{
    if(b.action==='prepare'){
     if(b.operatorConfirmed!==true)return res.status(400).json({error:'Chybí potvrzení ověřených podkladů manažerem.'});
@@ -169,6 +171,12 @@ export function createEndpoint({
  delivery = smsDelivery,
  env=process.env
 }={}){
+ async function storeEffectiveArrival(reservation,requested,stay){
+  const approved=stay.ownerArrival;
+  if(requested&&approved?.humanMessageId===requested.human_message_id&&approved?.sourceCaptureSha256===requested.actual_capture_sha256){
+   await recordOwnerArrival(reservation,requested,linkStore);
+  }
+ }
  const plain=plainOwnerSms||createOwnerPlainSms({store:linkStore,reader,prepareText,smsLength,
   contextFromMessage:registry.contextFromMessage,contextOf:registry.contextOf,env,
   send:(req,body)=>invoke(sendOwnerPlain,{...req,body})});
@@ -188,7 +196,13 @@ export function createEndpoint({
  if(action==='payment-update'||action==='payment-status'){
   const {reservation,guestPayment}=manager.body;
   try{
-   if(action==='payment-update')await recordGuestPayment(reservation,guestPayment,linkStore);
+   if(action==='payment-update'){
+    if(manager.body.ownerArrival){
+     const stay=await reader.detail(reservation,{paymentObservation:guestPayment,ownerArrival:manager.body.ownerArrival});
+     await storeEffectiveArrival(reservation,manager.body.ownerArrival,stay);
+    }
+    await recordGuestPayment(reservation,guestPayment,linkStore);
+   }
    const payment=reservation?await savedGuestPayment(reservation,linkStore):null;
    return res.status(200).json({ok:true,deployment:env.VERCEL_GIT_COMMIT_SHA||null,
      guest_payment_settled:payment?.settled??null,guest_due_minor:payment?.dueMinor??null,
@@ -219,13 +233,14 @@ export function createEndpoint({
  if(action === 'prepare'){
   const b=manager.body;
   try{
-   const stay=await reader.detail(b.reservation||{},{paymentObservation:b.guestPayment});
+   const stay=await reader.detail(b.reservation||{},{paymentObservation:b.guestPayment,ownerArrival:b.ownerArrival});
    if(!stay.alf || !stay.guestAlf || stay.apt!==String(b.apt) ||
       Date.parse(stay.startsAt)!==Date.parse(b.startsAt) || Date.parse(stay.expiresAt)!==Date.parse(b.expiresAt) ||
       Date.parse(stay.releaseAt)!==Date.parse(b.releaseAt) ||
       // P8: only PIN preparation needs settled guest debt, check-in and matching verified access.
       (b.state==='done' && (b.guestPayment?.settled!==true || stay.checkinComplete!==true ||
                            stay.accessConfirmed!==true || stay.accessCode!==b.door)))throw Error('Current stay differs');
+   await storeEffectiveArrival(b.reservation,b.ownerArrival,stay);
    if(b.guestPayment)await recordGuestPayment(b.reservation,b.guestPayment,linkStore);
    manager.body.alf=stay.alf;
    manager.body.guestName=stay.guestName;

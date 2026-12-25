@@ -26,7 +26,7 @@ function destination(value,lang){
  // Keep the existing immutable snapshot and Wallet binding format.
  return new URL(url.pathname+url.search+url.hash,origin).href;
 }
-export function createGuestLinkHandler({store=redis,reader=createPrevioReader(),env=process.env}={}){return async(req,res)=>{
+export function createGuestLinkHandler({store=redis,reader=createPrevioReader(),env=process.env,now=Date.now}={}){return async(req,res)=>{
  res.setHeader('Cache-Control','no-store');
  const view=req.query?.view==='1';
  const viewOrigin=req.headers?.origin;
@@ -81,7 +81,7 @@ export function createGuestLinkHandler({store=redis,reader=createPrevioReader(),
    res.setHeader('Location',target.href);
    return res.status(302).end();
   }
-  let target=url;
+  let target=url, term;
   if(bound){
    if(urlStay(url)!==urlStay(origin+'/?alf='+encodeURIComponent(bound.roomAlf)))throw Error('Stored link identity differs');
    const observed=await reader.historyDetail(bound.reservation);
@@ -89,11 +89,12 @@ export function createGuestLinkHandler({store=redis,reader=createPrevioReader(),
    if(observed.statusId==='7')throw Object.assign(Error('Pobyt je zrušený'),{code:'RESERVATION_CANCELLED'});
    const live=await reader.detail(bound.reservation);
    if(live.alf!==bound.roomAlf)throw Error('Guest link identity changed');
-   target=liveDestination(url,live);
+   target=liveDestination(url,live,now());
+   term={startsAt:live.startsAt,releaseAt:live.releaseAt};
   }
    if(view){
     const live=new URL(target);
-    return bound?res.status(200).json({url:new URL(live.pathname+live.search+live.hash,viewOrigin).href}):res.status(404).end();
+    return bound?res.status(200).json({url:new URL(live.pathname+live.search+live.hash,viewOrigin).href,...term}):res.status(404).end();
    }
   res.setHeader('Location',target);return res.status(302).end();
  }catch(error){

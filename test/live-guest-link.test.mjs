@@ -34,7 +34,7 @@ test('existing URL keeps the original same-stay binding and refreshes payment an
  const original=await checkedOriginal({store,reader,id,reservation});
  await bindGuestReference(store,sid,guestReference(reservation,original.stay));
  await assert.rejects(bindGuestReference(store,sid,guestReference(reservation,{...stay,alf:'OTHER01'})));
- const handler=createGuestLinkHandler({store,reader});
+ const handler=createGuestLinkHandler({store,reader,now:()=>Date.parse('2090-10-23T14:00:00Z')});
  const open=async()=>{const res=reply();await handler({method:'GET',headers:{origin:'https://hillside18-guest-portal.vercel.app'},query:{id:sid,lang:'en',view:'1'}},res);return res;};
  let res=await open(),url=new URL(res.body.url);
  assert.equal(res.code,200);assert.equal(url.searchParams.get('alf'),'https://alfred.previo.app/login/GROUPABC');

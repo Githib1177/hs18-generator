@@ -10,13 +10,13 @@ const owner=OWNER_ARRIVAL_DECISIONS[0];
 const exact={id:owner.com_id,resId:owner.res_id,voucher:owner.voucher,apt:owner.apartment,arrival:owner.arrival,departure:owner.departure};
 const SYNTHETIC_CODE='0472',SYNTHETIC_PHONE='+420777000009',SYNTHETIC_ALF='SYNTHONLY';
 const makeNote=(q=exact,{from=q.arrival+'T15:00:00',to=q.departure+'T10:00:00',code=SYNTHETIC_CODE,com=q.id,apt=q.apt,heading=code}={})=>'<p>Kód - <b><u>'+heading+'</u></b></p><p>HS18ACCESSV2 COM '+com+' APT '+apt+' FROM '+from.replace(/\D/g,'')+' TO '+to.replace(/\D/g,'')+' VERIFIED APARTMENT SKIROOM CODE '+code+' ENDHS18ACCESS</p>';
-function setup({selected=exact,note=makeNote(selected),now='2026-11-06T02:00:00Z',ownerDecisions=OWNER_ARRIVAL_DECISIONS,roomCount=1,hotel='763519',status='2',rawFrom=selected.arrival+' 16:00:00',rawTo=selected.departure+' 10:00:00',checkin=true,paid=true,restDenied=false,sourceMismatch={},override}={}){
+function setup({selected=exact,note=makeNote(selected),now='2026-11-06T02:00:00Z',ownerDecisions=OWNER_ARRIVAL_DECISIONS,roomCount=1,hotel='763519',status='2',rawFrom=selected.arrival+' 16:00:00',rawTo=selected.departure+' 10:00:00',checkin=true,paid=true,restDenied=false,sourceMismatch={},override,readOwnerArrival}={}){
  const calls=[],q={...selected,...sourceMismatch};
  const room='<reservation><comId>'+q.id+'</comId><resId>'+q.resId+'</resId><voucher>'+q.voucher+'</voucher><term><from>'+rawFrom+'</from><to>'+rawTo+'</to></term><status><statusId>'+status+'</statusId></status><object><name>Apt'+q.apt+'</name></object><guest><gueId>900001</gueId><firstName>SYNTHETIC_GUEST</firstName><phone>'+SYNTHETIC_PHONE+'</phone></guest><contactPerson><phone>'+SYNTHETIC_PHONE+'</phone></contactPerson><alfredCode>'+SYNTHETIC_ALF+'</alfredCode><note><![CDATA['+note+']]></note></reservation>';
  const booking={hotId:763519,resId:Number(q.resId),voucher:q.voucher,commissions:[{comId:Number(q.id),termFrom:rawFrom.replace(' ','T'),termTo:rawTo.replace(' ','T'),completeCheckin:checkin,guests:[{gueId:900001,hasCompleteInfo:checkin}]}]};
  const env={PREVIO_API_KEY:'synthetic-only',VERCEL_GIT_COMMIT_SHA:'a'.repeat(40)};
  if(override)env.HILLSIDE_OWNER_ARRIVAL_OVERRIDE=JSON.stringify(override);
- const reader=createPrevioReader({env,now:()=>new Date(now),readPayment:async()=>({settled:paid}),ownerDecisions:override?undefined:ownerDecisions,fetcher:async(url,options)=>{
+ const reader=createPrevioReader({env,now:()=>new Date(now),readPayment:async()=>({settled:paid}),ownerDecisions:override||readOwnerArrival?undefined:ownerDecisions,readOwnerArrival,fetcher:async(url,options)=>{
   calls.push({url,method:options.method,redirect:options.redirect});
   assert.equal(options.redirect,'error');assert.ok(options.signal instanceof AbortSignal);
   if(url==='https://api.previo.app/x1/hotel/get'){assert.equal(options.method,'POST');return {ok:true,text:async()=>'<hotel><hotId>'+hotel+'</hotId><isTest>false</isTest></hotel>'};}
@@ -102,7 +102,11 @@ test('extra malformed V2 token makes source ambiguous',async()=>{const d=await s
 test('wrong marker COM is invalid and unrelated parsed identity is not exported',async()=>{const d=await setup({note:makeNote(exact,{com:'999999999'})}).reader.uptake(exact);assert.equal(d.marker.identityMatches,false);assert.equal(d.marker.parsed,null);assert.equal(d.marker.validV2,false);});
 test('wrong marker apartment is invalid',async()=>{assert.equal((await setup({note:makeNote(exact,{apt:'3'})}).reader.uptake(exact)).marker.validV2,false);});
 test('wrong marker departure is invalid',async()=>{assert.equal((await setup({note:makeNote(exact,{to:'2027-01-30T10:00:00'})}).reader.uptake(exact)).marker.validV2,false);});
-test('raw PMS 16 marker cannot silently replace approved 15 term',async()=>{assert.equal((await setup({note:makeNote(exact,{from:'2027-01-25T16:00:00'})}).reader.uptake(exact)).marker.validV2,false);});
+test('the verified original V2 marker survives a change in arrival time',async()=>{
+ const result=await setup({note:makeNote(exact,{from:'2027-01-25T16:00:00'})}).reader.uptake(exact);
+ assert.equal(result.marker.validV2,true);
+ assert.equal(result.term.effectiveFrom,'2027-01-25T15:00:00');
+});
 test('missing marker remains a read result without false uptake',async()=>{const d=await setup({note:'No access block'}).reader.uptake(exact);assert.equal(d.marker.count,0);assert.equal(d.marker.validV2,false);assert.equal(d.marker.codePresent,false);assertRedacted(d);});
 test('oversized note is not parsed or returned',async()=>{const d=await setup({note:'x'.repeat(64001)+makeNote()}).reader.uptake(exact);assert.equal(d.marker.validV2,false);assertRedacted(d);});
 test('same-stay mismatch from source is rejected',async()=>{await assert.rejects(setup({sourceMismatch:{voucher:'SYNTH-WRONG'}}).reader.uptake(exact));});
@@ -132,3 +136,39 @@ test('ordinary V1 detail still follows its original PMS16 scope and release',asy
  const d=await setup({selected:q,note,now:'2027-01-25T15:00:00Z'}).reader.detail(q);
  assert.equal(d.releaseAt,'2027-01-25T15:00:00.000Z');assert.equal(d.accessCode,SYNTHETIC_CODE);assert.equal(Object.hasOwn(d,'ownerArrival'),false);
 });
+import {savedOwnerArrival,recordOwnerArrival} from '../lib/owner-arrival-decisions.js';
+import {liveDestination} from '../lib/live-guest-link.js';
+
+test('an Expedia approval retains the verified V2 and releases the same link at noon',async()=>{
+ const selected={id:'501',resId:'701',voucher:'EXP-TEST-01',apt:'3',arrival:'2026-12-28',departure:'2027-01-01'};
+ const decision={...owner,reservation_id:'expedia:'+selected.voucher,com_id:selected.id,res_id:selected.resId,
+  voucher:selected.voucher,apartment:selected.apt,arrival:selected.arrival,departure:selected.departure,
+  confirmed_arrival_local:'12:00',previous_arrival_local:'16:00',
+  valid_from:'2026-12-25T10:00:00Z',valid_until:'2027-01-01T10:00:00+01:00'};
+ const values=new Map();
+ const store=async ([cmd,key,num,storageKey,raw])=>{
+  if(cmd==='GET')return values.get(key)??null;
+  assert.equal(cmd,'EVAL');assert.equal(num,1);values.set(storageKey,raw);return 1;
+ };
+ const fixture=setup({selected,rawFrom:selected.arrival+' 12:00:00',
+  note:makeNote(selected,{from:selected.arrival+'T16:00:00'}),now:'2026-12-25T10:30:00Z',
+  readOwnerArrival:stay=>savedOwnerArrival(stay,store)});
+ const submitted=await fixture.reader.detail(selected,{ownerArrival:decision});
+ assert.equal(submitted.ownerArrival.humanMessageId,decision.human_message_id);
+ assert.equal(submitted.startsAt,'2026-12-28T11:00:00.000Z');
+ assert.equal(submitted.releaseAt,submitted.startsAt);
+ assert.equal(submitted.accessCode,SYNTHETIC_CODE);
+ await recordOwnerArrival(selected,decision,store);
+ const uptake=await fixture.reader.uptake(selected);
+ assert.equal(uptake.term.startsAt,submitted.startsAt);
+ assert.equal(uptake.term.releaseAt,submitted.releaseAt);
+ assert.equal(uptake.marker.validV2,true);
+ const detail=await fixture.reader.detail(selected);
+ const portal='https://guest.hillside18.cz/?apt=3&alf=SYNTHONLY';
+ const clock=Date.parse(detail.releaseAt);
+ assert.equal(new URL(liveDestination(portal,detail,clock-1)).searchParams.has('door'),false);
+ assert.equal(new URL(liveDestination(portal,detail,clock)).searchParams.get('door'),SYNTHETIC_CODE);
+ assert.equal(new URL(liveDestination(portal,{...detail,paymentComplete:false},clock)).searchParams.has('door'),false);
+ assert.equal(await savedOwnerArrival({...selected,departure:'2027-01-02'},store),null);
+});
+
