@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {isAuthorized} from './_wallet-auth.js';
 import {createWalletHandler} from './wallet.js';
 import {walletConfig,getWalletObject} from '../lib/google-wallet.js';
+import {guestReferenceKey} from '../lib/live-guest-link.js';
 import {alfredDetails} from '../lib/wallet-pass.js';
 import {guestToken,verifyGuestToken} from '../lib/wallet-guest-token.js';
 import {redis,stayKey} from '../lib/wallet-store.js';
@@ -46,26 +47,28 @@ export function createWalletLinkHandler({store=redis,getConfig=walletConfig,getO
    const sameObject=o=>o?.textModulesData?.find(x=>x.id==='apartment')?.body===context.apt&&o?.textModulesData?.find(x=>x.id==='alfred')?.body==='https://alfred.previo.app/login/'+context.alf;
    if(object&&!sameObject(object))return res.status(409).json({ok:false,error:'Existující karta neodpovídá apartmánu a Alfrédovi.'});
    const linked=r=>['cs','en','de'].every(lang=>verifyGuestToken(new URLSearchParams(new URL(urls[lang]).hash.slice(1)).get('wallet'),config)===r?.passId);
-   if(req.method==='GET')return res.status(200).json({ok:true,exists:!!object,recordExists:!!record,linked:!!record&&linked(record),context,state:record?.state||null,startsAt:record?.startsAt?new Date(record.startsAt).toISOString():null,expiresAt:record?.expiresAt?new Date(record.expiresAt).toISOString():null,hasUsers:typeof object?.hasUsers==='boolean'?object.hasUsers:null,pinOnCard:object?.textModulesData?.find(x=>x.id==='door')?.body===context.pin});
+   if(req.method==='GET')return res.status(200).json({ok:true,exists:!!object,recordExists:!!record,linked:!!record&&linked(record),context,state:record?.state||null,startsAt:record?.startsAt?new Date(record.startsAt).toISOString():null,expiresAt:record?.expiresAt?new Date(record.expiresAt).toISOString():null,hasUsers:typeof object?.hasUsers==='boolean'?object.hasUsers:null,pinOnCard:Boolean(object?.textModulesData?.some(x=>x.id==='door'&&x.body===context.pin))});
    const body=req.body||{};if(body.operatorConfirmed!==true||body.pinAlreadyShared!==true||body.expectedAlfred!==context.alf||body.expectedApartment!==context.apt||body.expectedPin!==context.pin)return res.status(400).json({ok:false,error:'Potvrďte správný pobyt, PIN, check-in a úhradu.'});
    const startsAt=pragueTime(body.arrivalLocal),expiresAt=pragueTime(body.departureLocal);
    if(startsAt>=expiresAt||expiresAt<=Date.now()||expiresAt>Date.now()+366*86400000)return res.status(400).json({ok:false,error:'Neplatná platnost pobytu.'});
+   const expectedPin=Date.now()>=startsAt?context.pin:undefined;
    let created=false;
    if(!object){
-    const result=capture();await provision({method:'POST',headers:req.headers,body:{action:'create',alfred:context.alf,apartment:context.apt,doorCode:context.pin,checkinComplete:true,paymentComplete:true,accessConfirmed:true,operatorConfirmed:true,lang:'de',releaseAt:new Date(Date.now()-1000).toISOString(),startsAt:new Date(startsAt).toISOString(),expiresAt:new Date(expiresAt).toISOString()}},result);
+    const original=JSON.parse(await store(['GET',guestReferenceKey(id)])||'null');
+    const result=capture();await provision({method:'POST',headers:req.headers,walletReservation:original?.reservation,body:{action:'create',alfred:context.alf,apartment:context.apt,doorCode:context.pin,checkinComplete:true,paymentComplete:true,accessConfirmed:true,operatorConfirmed:true,lang:'de',releaseAt:new Date(startsAt).toISOString(),startsAt:new Date(startsAt).toISOString(),expiresAt:new Date(expiresAt).toISOString()}},result);
     if(result.code!==200||!result.body?.passId)return res.status(result.code>=400?result.code:503).json({ok:false,error:result.body?.error||'Google nepotvrdil vytvoření karty.'});
     recordRaw=await store(['GET',stayKey(hash)]);record=recordRaw?JSON.parse(recordRaw):null;
-    if(!record||record.state!=='ready'||record.busyUntil>Date.now())throw Error('Karta není připravená.');
+    if(!record||record.state!==(expectedPin?'ready':'pending')||record.busyUntil>Date.now())throw Error('Karta není připravená.');
     object=await getObject(config.issuerId+'.'+record.passId,config);created=true;
    }
-   if(!object||!sameObject(object)||object.textModulesData?.find(x=>x.id==='door')?.body!==context.pin||Date.parse(object.validTimeInterval?.start?.date)!==startsAt||Date.parse(object.validTimeInterval?.end?.date)!==expiresAt)return res.status(409).json({ok:false,error:'Karta nemá očekávaný PIN nebo platnost pobytu. Odkaz nebyl změněn.'});
+   if(!object||!sameObject(object)||object.textModulesData?.find(x=>x.id==='door')?.body!==expectedPin||Date.parse(object.validTimeInterval?.start?.date)!==startsAt||Date.parse(object.validTimeInterval?.end?.date)!==expiresAt)return res.status(409).json({ok:false,error:'Karta nemá očekávaný PIN nebo platnost pobytu. Odkaz nebyl změněn.'});
    const token=guestToken(record.passId,config),next={};
    for(const lang of ['cs','en','de']){const u=new URL(urls[lang]),fragment=new URLSearchParams(u.hash.slice(1)),old=fragment.get('wallet');if(old&&verifyGuestToken(old,config)!==record.passId)return res.status(409).json({ok:false,error:'Odkaz už obsahuje jinou kartu. Změna zastavena.'});fragment.set('wallet',token);u.hash=fragment.toString();next[lang]=u.href;}
    if(!linked(record)){
     const audit=JSON.stringify({at:new Date().toISOString(),shortIdHash:createHash('sha256').update(id).digest('hex'),passId:record.passId,created});
     if(await store(['EVAL',attachScript,2,linkKey(id),auditKey,raw,JSON.stringify(next),randomUUID(),audit])!==1)return res.status(409).json({ok:false,error:'Krátký odkaz se mezitím změnil. Kartu znovu ověřte; nevytvářejte další.'});
    }
-   return res.status(200).json({ok:true,created,exists:true,linked:true,state:record.state,startsAt:new Date(startsAt).toISOString(),expiresAt:new Date(expiresAt).toISOString(),pinOnCard:true,hasUsers:typeof object.hasUsers==='boolean'?object.hasUsers:null,messagesSent:0});
+   return res.status(200).json({ok:true,created,exists:true,linked:true,state:record.state,startsAt:new Date(startsAt).toISOString(),expiresAt:new Date(expiresAt).toISOString(),pinOnCard:Boolean(expectedPin),hasUsers:typeof object.hasUsers==='boolean'?object.hasUsers:null,messagesSent:0});
   }catch(error){return res.status(503).json({ok:false,error:error.message||'Wallet nelze ověřit.'});}
  };
 }

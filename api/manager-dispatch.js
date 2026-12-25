@@ -3,7 +3,7 @@ import {createCancellationHandler} from '../lib/cancellation-handler.js';
 import {createManagerHistoryHandler} from '../lib/manager-history-handler.js';
 import {createPrevioReader,recordGuestPayment,savedGuestPayment} from '../lib/previo-reservations.js';
 import {recordOwnerArrival} from '../lib/owner-arrival-decisions.js';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {guestReference,bindGuestReference,checkedOriginal} from '../lib/live-guest-link.js';
 import {isAuthorized} from './_wallet-auth.js';
 import wallet from './wallet.js';
@@ -11,7 +11,8 @@ import guestLink,{fromManagerPreparation} from './guest-link.js';
 import sendSms, {sendArrivalWithExistingLink,sendAuthorizedAttempt,sendOwnerPlain,prepareText,smsLength} from './send-sms.js';
 import history from './history.js';
 import registry from '../lib/registry.cjs';
-import {alfredDetails} from '../lib/wallet-pass.js';
+import {alfredDetails,walletStateAt} from '../lib/wallet-pass.js';
+import {moveScheduledWalletRelease,scheduledWalletRelease} from '../lib/wallet-release.js';
 import {walletConfig,getWalletObject} from '../lib/google-wallet.js';
 import {redis,passKey,lockKey} from '../lib/wallet-store.js';
 import {digest,shortId,shortUrls,targets,recoverPreparation} from '../lib/dispatch-preparation.js';
@@ -81,9 +82,11 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
      if(await store(['SET',prefix+id,JSON.stringify(record),'EX',lifetime,'NX'])!=='OK')throw Error('Preparation intent not saved');
     }
     if(record.phase!=='wallet_ready'){
-     const w=await invoke(walletHandler,{...req,headers:req.headers,body:record.walletBody});
+     const w=await invoke(walletHandler,{...req,headers:req.headers,body:record.walletBody,walletReservation:isAuthenticatedManager(req)?b.guestReference?.reservation:undefined});
      if(w.code!==200)return res.status(w.code).json({...w.body,id,status:'preparation_unknown'});
-     if(!/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(w.body.guestToken||'')||w.body.state!==(record.context.state==='done'?'ready':'pending')||!w.body.revision)throw Error('Google nepotvrdil správný stav karty.');
+     const expected=walletStateAt({releaseAt:Date.parse(record.walletBody.releaseAt),expiresAt:Date.parse(record.walletBody.expiresAt)},
+      record.walletBody,w.body.evaluatedAt??Date.now());
+     if(!/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(w.body.guestToken||'')||w.body.state!==expected||!w.body.revision)throw Error('Google nepotvrdil správný stav karty.');
      record={...record,phase:'wallet_ready',passId:w.body.passId,walletRevision:w.body.revision,walletState:w.body.state,targets:targets(record,w.body.guestToken)};await save(record);
     }
      const link=await invoke(linkHandler,fromManagerPreparation({...req,headers:req.headers,shortLinkOrigin:record.shortOrigin||LEGACY_MESSENGER_ORIGIN,body:{id:record.shortId,urls:record.targets}}));
@@ -158,7 +161,7 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
   finally{for(const {key,claim} of locks.reverse())try{await store(['EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",1,key,claim]);}catch{}}
  };
 }
-const managerActions = new Set(['prepare','send','retry','owner-send','status','reconcile','reconcile-prepare','cancel','cancellation-status','history','probe','payment-update','payment-status','link-audit','link-bind','owner-link-readback','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status']);
+const managerActions = new Set(['prepare','send','retry','owner-send','status','reconcile','reconcile-prepare','cancel','cancellation-status','history','probe','wallet-refresh','wallet-status','payment-update','payment-status','link-audit','link-bind','owner-link-readback','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status']);
 
 export function createEndpoint({
  dispatch = createManagerDispatchHandler(),
@@ -182,7 +185,7 @@ export function createEndpoint({
   send:(req,body)=>invoke(sendOwnerPlain,{...req,body})});
  return async function handler(req,res) {
  if(req.method !== 'POST' || !Object.hasOwn(req.body || {}, 'signature')){
-  if(env.VERCEL_ENV==='production'&&['prepare','send','retry','owner-send','reconcile-prepare','payment-update','payment-status','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status'].includes(req.body?.action))
+  if(env.VERCEL_ENV==='production'&&['prepare','send','retry','owner-send','reconcile-prepare','wallet-refresh','wallet-status','payment-update','payment-status','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status'].includes(req.body?.action))
    return res.status(401).json({ok:false,reason:'signed_manager_required'});
   return dispatch(req,res);
  }
@@ -200,6 +203,7 @@ export function createEndpoint({
     if(manager.body.ownerArrival){
      const stay=await reader.detail(reservation,{paymentObservation:guestPayment,ownerArrival:manager.body.ownerArrival});
      await storeEffectiveArrival(reservation,manager.body.ownerArrival,stay);
+     await moveScheduledWalletRelease(linkStore,reservation,Date.parse(stay.releaseAt));
     }
     await recordGuestPayment(reservation,guestPayment,linkStore);
    }
@@ -208,6 +212,30 @@ export function createEndpoint({
      guest_payment_settled:payment?.settled??null,guest_due_minor:payment?.dueMinor??null,
      currency_id:payment?.currencyId??null,payment_source:payment?'previo.accountDetail':null});
   }catch{return res.status(503).json({ok:false,reason:'payment_projection_unavailable'});}
+ }
+ if(action==='wallet-refresh'||action==='wallet-status'){
+  try{
+   const {reservation}=manager.body;
+   const stay=await reader.ownerLinkDetail(reservation);
+   const hash=createHash('sha256').update(stay.alf).digest('hex');
+   let record=JSON.parse(await linkStore(['GET',stayKey(hash)])||'null');
+   if(!record)return res.status(404).json({ok:false,reason:'existing_wallet_missing'});
+   if(action==='wallet-refresh'){
+    const update=await invoke(wallet,{...manager,body:{action:'from-reservation',reservation}});
+    if(update.code!==200)return res.status(update.code).json({ok:false,reason:'wallet_update_unconfirmed'});
+    record=JSON.parse(await linkStore(['GET',stayKey(hash)])||'null');
+   }
+   const config=walletConfig(),object=await getWalletObject(config.issuerId+'.'+record.passId,config);
+   const queued=await scheduledWalletRelease(linkStore,reservation);
+   const timestamp=ms=>Number.isFinite(ms)?new Date(ms).toISOString():null;
+   const pinPresent=object?.textModulesData?.some(field=>field.id==='door')||
+    /^\d{4}$/.test(object?.header?.defaultValue?.value||'');
+   return res.status(object?200:404).json({ok:Boolean(object),state:record.state,pinPresent:Boolean(pinPresent),
+    startsAt:object?.validTimeInterval?.start?.date??null,releaseAt:timestamp(record.releaseAt),
+    scheduledReleaseAt:queued==null?null:timestamp(Number(queued)),verifiedAt:timestamp(record.verifiedAt),
+    objectFingerprint:object?createHash('sha256').update(object.id).digest('hex'):null,
+    deployment:env.VERCEL_GIT_COMMIT_SHA||null});
+  }catch{return res.status(503).json({ok:false,reason:'wallet_readback_unconfirmed'});}
  }
  if(action === 'history') return historyRead({...manager,method:'GET',query:manager.body.reservation},res);
  if(action === 'status' && manager.body.readDelivery === true){
