@@ -70,18 +70,18 @@ test('private override without catalog hash applies only to its exact stay',asyn
 
 test('uptake still returns no guest code inside the eligible time window',async()=>{assertRedacted(await setup({now:'2027-01-25T14:00:00Z'}).reader.uptake(exact));});
 test('uptake metadata does not depend on calling account/checkin/Wallet or registry',async()=>{const s=setup({restDenied:true});assert.equal((await s.reader.uptake(exact)).marker.validV2,true);assert.equal(s.calls.length,2);});
-test('detail releases verified code before approved arrival while preserving the exact stay times',async()=>{const d=await setup({now:'2027-01-25T13:59:59Z'}).reader.detail(exact);assert.equal(d.accessCode,SYNTHETIC_CODE);assert.equal(d.releaseAt,'2027-01-25T14:00:00.000Z');assert.equal(d.rawPmsFrom,'2027-01-25T16:00:00');});
+test('approved arrival opens its publication window one hour before the exact stay time',async()=>{const d=await setup({now:'2027-01-25T13:59:59Z'}).reader.detail(exact);assert.equal(d.accessCode,SYNTHETIC_CODE);assert.equal(d.releaseAt,'2027-01-25T13:00:00.000Z');assert.equal(d.rawPmsFrom,'2027-01-25T16:00:00');});
 test('detail after approved 15h reveals synthetic code only with paid completed registration',async()=>{const d=await setup({now:'2027-01-25T14:00:00Z'}).reader.detail(exact);assert.equal(d.accessCode,SYNTHETIC_CODE);assert.equal(d.accessConfirmed,true);});
 test('approved arrival never bypasses incomplete checkin',async()=>{assert.equal((await setup({now:'2027-01-25T14:00:00Z',checkin:false}).reader.detail(exact)).accessCode,'');});
 test('approved arrival never bypasses guest debt',async()=>{assert.equal((await setup({now:'2027-01-25T14:00:00Z',paid:false}).reader.detail(exact)).accessCode,'');});
 test('approved arrival never bypasses unknown REST state',async()=>{const d=await setup({now:'2027-01-25T14:00:00Z',restDenied:true}).reader.detail(exact);assert.equal(d.accessCode,'');assert.equal(d.checkinComplete,null);});
 test('detail closes code at original departure exactly',async()=>{assert.equal((await setup({now:'2027-01-29T09:00:00Z'}).reader.detail(exact)).accessCode,'');});
-test('ordinary stay keeps original 16h arrival without delaying verified access code',async()=>{
+test('ordinary stay keeps its 16h arrival and opens its publication window at 15h',async()=>{
  const q={...exact,voucher:'SYNTHETIC-OTHER'},s=setup({selected:q,note:makeNote(q,{from:q.arrival+'T16:00:00'}),now:'2027-01-25T14:00:00Z'}),d=await s.reader.detail(q);
- assert.equal(d.accessCode,SYNTHETIC_CODE);assert.equal(d.releaseAt,'2027-01-25T15:00:00.000Z');assert.equal(Object.hasOwn(d,'ownerArrival'),false);assert.equal(Object.hasOwn(d,'rawPmsFrom'),false);
+ assert.equal(d.accessCode,SYNTHETIC_CODE);assert.equal(d.releaseAt,'2027-01-25T14:00:00.000Z');assert.equal(Object.hasOwn(d,'ownerArrival'),false);assert.equal(Object.hasOwn(d,'rawPmsFrom'),false);
  const u=await s.reader.uptake(q);assert.equal(u.marker.validV2,true);assert.equal(u.term.effectiveFrom,'2027-01-25T16:00:00');
 });
-test('ordinary stay may release at original 16h with all original gates',async()=>{const q={...exact,voucher:'SYNTHETIC-OTHER'};assert.equal((await setup({selected:q,note:makeNote(q,{from:q.arrival+'T16:00:00'}),now:'2027-01-25T15:00:00Z'}).reader.detail(q)).accessCode,SYNTHETIC_CODE);});
+test('ordinary stay can publish one hour before 16h with the existing access conditions',async()=>{const q={...exact,voucher:'SYNTHETIC-OTHER'};assert.equal((await setup({selected:q,note:makeNote(q,{from:q.arrival+'T16:00:00'}),now:'2027-01-25T15:00:00Z'}).reader.detail(q)).accessCode,SYNTHETIC_CODE);});
 test('owner grant does not transfer to another COM with same voucher',async()=>{const q={...exact,id:'999999002'},d=await setup({selected:q}).reader.uptake(q);assert.equal(d.term.ownerArrival,null);assert.equal(d.marker.validV2,false);});
 test('owner grant does not transfer to another reservation ID',async()=>{const q={...exact,resId:'999999003'},d=await setup({selected:q}).reader.uptake(q);assert.equal(d.term.ownerArrival,null);assert.equal(d.marker.validV2,false);});
 test('owner grant does not transfer to another apartment',async()=>{const q={...exact,apt:'3'},d=await setup({selected:q}).reader.uptake(q);assert.equal(d.term.ownerArrival,null);assert.equal(d.marker.validV2,false);});
@@ -129,17 +129,17 @@ test('owner validity with reversed interval fails closed',async()=>{await assert
 test('owner15 cannot release a legacy V1 marker bound only to raw PMS16',async()=>{
  const note='[HS18-ACCESS-V1;COM='+exact.id+';APT=2;FROM=2027-01-25T16:00:00;TO=2027-01-29T10:00:00;VERIFIED=APARTMENT,SKIROOM]Kód - '+SYNTHETIC_CODE+'[/HS18-ACCESS]';
  const d=await setup({note,now:'2027-01-25T14:00:00Z'}).reader.detail(exact);
- assert.equal(d.releaseAt,'2027-01-25T14:00:00.000Z');assert.equal(d.checkinComplete,true);assert.equal(d.paymentComplete,true);assert.equal(d.accessCode,'');assert.equal(d.accessConfirmed,false);
+ assert.equal(d.releaseAt,'2027-01-25T13:00:00.000Z');assert.equal(d.checkinComplete,true);assert.equal(d.paymentComplete,true);assert.equal(d.accessCode,'');assert.equal(d.accessConfirmed,false);
 });
 test('ordinary V1 detail still follows its original PMS16 scope and release',async()=>{
  const q={...exact,voucher:'SYNTHETIC-OTHER'},note='[HS18-ACCESS-V1;COM='+q.id+';APT=2;FROM=2027-01-25T16:00:00;TO=2027-01-29T10:00:00;VERIFIED=APARTMENT,SKIROOM]Kód - '+SYNTHETIC_CODE+'[/HS18-ACCESS]';
  const d=await setup({selected:q,note,now:'2027-01-25T15:00:00Z'}).reader.detail(q);
- assert.equal(d.releaseAt,'2027-01-25T15:00:00.000Z');assert.equal(d.accessCode,SYNTHETIC_CODE);assert.equal(Object.hasOwn(d,'ownerArrival'),false);
+ assert.equal(d.releaseAt,'2027-01-25T14:00:00.000Z');assert.equal(d.accessCode,SYNTHETIC_CODE);assert.equal(Object.hasOwn(d,'ownerArrival'),false);
 });
 import {savedOwnerArrival,recordOwnerArrival} from '../lib/owner-arrival-decisions.js';
 import {liveDestination} from '../lib/live-guest-link.js';
 
-test('an Expedia approval retains the verified V2 and releases the same link at noon',async()=>{
+test('an Expedia approval retains the verified V2 and opens the same link one hour before noon',async()=>{
  const selected={id:'501',resId:'701',voucher:'EXP-TEST-01',apt:'3',arrival:'2026-12-28',departure:'2027-01-01'};
  const decision={...owner,reservation_id:'expedia:'+selected.voucher,com_id:selected.id,res_id:selected.resId,
   voucher:selected.voucher,apartment:selected.apt,arrival:selected.arrival,departure:selected.departure,
@@ -156,7 +156,7 @@ test('an Expedia approval retains the verified V2 and releases the same link at 
  const submitted=await fixture.reader.detail(selected,{ownerArrival:decision});
  assert.equal(submitted.ownerArrival.humanMessageId,decision.human_message_id);
  assert.equal(submitted.startsAt,'2026-12-28T11:00:00.000Z');
- assert.equal(submitted.releaseAt,submitted.startsAt);
+ assert.equal(submitted.releaseAt,'2026-12-28T10:00:00.000Z');
  assert.equal(submitted.accessCode,SYNTHETIC_CODE);
  await recordOwnerArrival(selected,decision,store);
  const uptake=await fixture.reader.uptake(selected);

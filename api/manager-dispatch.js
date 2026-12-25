@@ -71,11 +71,17 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
      const bind=()=>isAuthenticatedManager(req)&&b.guestReference?bindGuestReference(store,shortId(id),{...b.guestReference,guestName:input.history.guestName,createdAt:record.createdAt,shortOrigin:record.shortOrigin||LEGACY_MESSENGER_ORIGIN}):undefined;
     const oldRaw=await store(['GET',prefix+id]);let record=oldRaw?JSON.parse(oldRaw):null;
     if(record){
-     if(record.requestHash!==input.requestHash)return res.status(409).json({error:'Stejné ID přípravy nesmí změnit pobyt ani obsah.'});
+     if(record.requestHash!==input.requestHash&&
+        (!isAuthenticatedManager(req)||record.requestHash!==intended({...b,releaseAt:record.walletBody.releaseAt}).requestHash))
+      return res.status(409).json({error:'Stejné ID přípravy nesmí změnit pobyt ani obsah.'});
      record=await recover(record);
      if(record.phase==='prepared'){await bind();return res.status(200).json(prepared(record));}
      if(Date.now()-record.createdAt>900000&&!fresh(b.sourceCheckedAt))return res.status(409).json({status:'preparation_unknown',id,error:'Starou přípravu dokončete jen po novém ověření aktuálních podkladů.'});
      if(!['wallet_ready'].includes(record.phase)&&record.recovery!=='wallet_not_started')return res.status(202).json({ok:false,status:'preparation_unknown',id,recovery:record.recovery});
+     if(record.recovery==='wallet_not_started'&&record.requestHash!==input.requestHash){
+      record={...record,walletBody:input.walletBody,requestHash:input.requestHash};
+      await save(record);
+     }
     }else{
      if((await check(registry.contextOf({context:input.context}))).duplicate)return res.status(409).json({error:'Původní pokus už existuje. Nejprve ověřte jeho výsledek.'});
       record={...input,id,shortId:shortId(id),shortOrigin:MESSENGER_ORIGIN,createdAt:Date.now(),phase:'wallet_pending',contractVersion:b.preparationId?2:1};
@@ -267,12 +273,12 @@ export function createEndpoint({
    const stay=await reader.detail(b.reservation||{},{paymentObservation:b.guestPayment,ownerArrival:b.ownerArrival});
    if(!stay.alf || !stay.guestAlf || stay.apt!==String(b.apt) ||
       Date.parse(stay.startsAt)!==Date.parse(b.startsAt) || Date.parse(stay.expiresAt)!==Date.parse(b.expiresAt) ||
-      Date.parse(stay.releaseAt)!==Date.parse(b.releaseAt) ||
       // P8: only PIN preparation needs settled guest debt, check-in and matching verified access.
       (b.state==='done' && (b.guestPayment?.settled!==true || stay.checkinComplete!==true ||
                            stay.accessConfirmed!==true || stay.accessCode!==b.door)))throw Error('Current stay differs');
    await storeEffectiveArrival(b.reservation,b.ownerArrival,stay);
    if(b.guestPayment)await recordGuestPayment(b.reservation,b.guestPayment,linkStore);
+   manager.body.releaseAt=stay.releaseAt;
    manager.body.alf=stay.alf;
    manager.body.guestName=stay.guestName;
    manager.body.guestReference=guestReference(b.reservation,stay);

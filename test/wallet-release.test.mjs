@@ -6,16 +6,17 @@ import {createWalletHandler} from '../api/wallet.js';
 import {liveDestination} from '../lib/live-guest-link.js';
 import {releaseMember,releaseQueue} from '../lib/wallet-release.js';
 import {stayKey} from '../lib/wallet-store.js';
+import {pinReleaseAt} from '../lib/previo-reservations.js';
 
 test('same saved Wallet card and stay page release a verified PIN at the same time',async t=>{
  const old=process.env.HILLSIDE_WALLET_SESSION_SECRET;
  process.env.HILLSIDE_WALLET_SESSION_SECRET='test-session-only';
  t.after(()=>{if(old===undefined)delete process.env.HILLSIDE_WALLET_SESSION_SECRET;else process.env.HILLSIDE_WALLET_SESSION_SECRET=old;});
  const reference={id:'501',resId:'701',voucher:'EXP-TEST-02',apt:'3',arrival:'2026-12-28',departure:'2027-01-01'};
- const releaseAt=Date.parse('2026-12-28T12:00:00+01:00'),expiresAt=Date.parse('2027-01-01T10:00:00+01:00'),pin='9'.repeat(4);
+ const startsAt='2026-12-28T11:00:00.000Z',releaseAt=Date.parse(pinReleaseAt(startsAt)),expiresAt=Date.parse('2027-01-01T10:00:00+01:00'),pin='9'.repeat(4);
  let at=releaseAt-1,objects=new Map(),values=new Map(),schedule=new Map(),writes=0,reads=0,failRead=false;
  const source={...reference,alf:'SYNTH01',guestAlf:'SYNTH01',statusId:'2',lang:'en',checkinComplete:true,
-   paymentComplete:true,accessConfirmed:true,accessCode:pin,startsAt:new Date(releaseAt).toISOString(),
+   paymentComplete:true,accessConfirmed:true,accessCode:pin,startsAt,
    releaseAt:new Date(releaseAt).toISOString(),expiresAt:new Date(expiresAt).toISOString()};
  const store=async command=>{
   const [op,key,...args]=command;
@@ -62,6 +63,14 @@ test('same saved Wallet card and stay page release a verified PIN at the same ti
  assert.equal(hasPin(objects.get(originalId)),false);
  assert.equal(pagePin(),false);
  assert.equal(schedule.get(releaseMember(reference)),releaseAt);
+ // Moving the window without changing the displayed pending pass saves the new deadline.
+ source.releaseAt=startsAt;
+ await call();
+ source.releaseAt=pinReleaseAt(startsAt);
+ await call();
+ assert.equal(current().releaseAt,releaseAt);
+ assert.equal(schedule.get(releaseMember(reference)),releaseAt);
+ assert.equal(Date.parse(startsAt)-releaseAt,3600000);
  assert.equal((await call('GET',false)).code,401);
  assert.equal((await call('GET')).body.released,0);
  assert.equal(writes,2);
@@ -75,7 +84,7 @@ test('same saved Wallet card and stay page release a verified PIN at the same ti
  assert.equal(pagePin(),true);
  assert.equal(schedule.size,0);
  assert.equal((await call('GET')).body.due,0);
- assert.equal(writes,3);assert.equal(reads,3);
+ assert.equal(writes,3);assert.equal(reads,5);
  // Resume the same due update if the provider readback failed after the write.
  at=releaseAt-1;
  await call();

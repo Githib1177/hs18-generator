@@ -4,6 +4,7 @@ import {createWalletHandler} from './wallet.js';
 import {walletConfig,getWalletObject} from '../lib/google-wallet.js';
 import {guestReferenceKey} from '../lib/live-guest-link.js';
 import {alfredDetails} from '../lib/wallet-pass.js';
+import {pinReleaseAt} from '../lib/previo-reservations.js';
 import {guestToken,verifyGuestToken} from '../lib/wallet-guest-token.js';
 import {redis,stayKey} from '../lib/wallet-store.js';
 const linkKey=id=>'hs18:guest-link:'+id;
@@ -51,11 +52,12 @@ export function createWalletLinkHandler({store=redis,getConfig=walletConfig,getO
    const body=req.body||{};if(body.operatorConfirmed!==true||body.pinAlreadyShared!==true||body.expectedAlfred!==context.alf||body.expectedApartment!==context.apt||body.expectedPin!==context.pin)return res.status(400).json({ok:false,error:'Potvrďte správný pobyt, PIN, check-in a úhradu.'});
    const startsAt=pragueTime(body.arrivalLocal),expiresAt=pragueTime(body.departureLocal);
    if(startsAt>=expiresAt||expiresAt<=Date.now()||expiresAt>Date.now()+366*86400000)return res.status(400).json({ok:false,error:'Neplatná platnost pobytu.'});
-   const expectedPin=Date.now()>=startsAt?context.pin:undefined;
+   const releaseAt=pinReleaseAt(new Date(startsAt).toISOString());
+   const expectedPin=Date.now()>=Date.parse(releaseAt)?context.pin:undefined;
    let created=false;
    if(!object){
     const original=JSON.parse(await store(['GET',guestReferenceKey(id)])||'null');
-    const result=capture();await provision({method:'POST',headers:req.headers,walletReservation:original?.reservation,body:{action:'create',alfred:context.alf,apartment:context.apt,doorCode:context.pin,checkinComplete:true,paymentComplete:true,accessConfirmed:true,operatorConfirmed:true,lang:'de',releaseAt:new Date(startsAt).toISOString(),startsAt:new Date(startsAt).toISOString(),expiresAt:new Date(expiresAt).toISOString()}},result);
+    const result=capture();await provision({method:'POST',headers:req.headers,walletReservation:original?.reservation,body:{action:'create',alfred:context.alf,apartment:context.apt,doorCode:context.pin,checkinComplete:true,paymentComplete:true,accessConfirmed:true,operatorConfirmed:true,lang:'de',releaseAt,startsAt:new Date(startsAt).toISOString(),expiresAt:new Date(expiresAt).toISOString()}},result);
     if(result.code!==200||!result.body?.passId)return res.status(result.code>=400?result.code:503).json({ok:false,error:result.body?.error||'Google nepotvrdil vytvoření karty.'});
     recordRaw=await store(['GET',stayKey(hash)]);record=recordRaw?JSON.parse(recordRaw):null;
     if(!record||record.state!==(expectedPin?'ready':'pending')||record.busyUntil>Date.now())throw Error('Karta není připravená.');

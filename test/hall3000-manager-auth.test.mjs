@@ -48,13 +48,14 @@ test('signed endpoint reuses existing preparation, send, history, and cancellati
  const response=()=>({code:0, data:null,setHeader(){},status(n){this.code=n;return this;},json(body){this.data=body;return this;}});
  const handler=(service)=>(req,res)=>{
   assert.equal(isAuthorized(req),true);
+  if(req.body.action==='prepare')assert.equal(req.body.releaseAt,'2026-11-16T14:00:00Z');
   calls.push([service,req.method,req.body.action]);
   return res.status(200).json({ok:true});
  };
  const endpoint=createEndpoint({
   dispatch:handler('dispatch'),cancellation:handler('cancellation'),historyRead:handler('history'),
   env:{HILLSIDE_MANAGER_DISPATCH_PUBLIC_KEY:published,VERCEL_GIT_COMMIT_SHA:'local-fixture'},
-  reader:{detail:async()=>({...input,...input.reservation,guestAlf:'GROUP01',guestName:'Fixture',checkinComplete:false,paymentComplete:false})}
+  reader:{detail:async()=>({...input,...input.reservation,releaseAt:'2026-11-16T14:00:00Z',guestAlf:'GROUP01',guestName:'Fixture',checkinComplete:false,paymentComplete:false})}
  });
  const run=async(body)=>{
   const res=response();
