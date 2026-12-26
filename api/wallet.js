@@ -1,3 +1,4 @@
+import {runFixtureCron,result as captureFixtureCron} from '../lib/one-off-wallet-fixture.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {isAuthorized} from './_wallet-auth.js';
 import {walletConfig,putWalletObject,walletSaveUrl,getWalletObject} from '../lib/google-wallet.js';
@@ -79,5 +80,16 @@ export function createWalletHandler({store=redis,getConfig=walletConfig,putObjec
  }
  return handle;
 }
-export default createWalletHandler();
+const productionWallet=createWalletHandler();
+export default async function wallet(req,res){
+ if(req.method!=='GET')return productionWallet(req,res);
+ const captured=captureFixtureCron();
+ await Promise.all([
+  productionWallet(req,captured),
+  runFixtureCron(req,createWalletHandler).catch(()=>console.log('Isolated Wallet SMS fixture remains queued.'))
+ ]);
+ if(captured.body===null)return res.status(captured.code).end();
+ res.setHeader('Cache-Control','no-store');
+ return res.status(captured.code).json(captured.body);
+}
 
