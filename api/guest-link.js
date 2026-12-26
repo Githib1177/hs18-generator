@@ -1,3 +1,4 @@
+import {serveFixturePage} from '../lib/one-off-wallet-fixture.js';
 import {randomBytes} from 'node:crypto';
 import {isAuthorized} from './_wallet-auth.js';
 import {isAuthenticatedManager} from '../lib/hall3000-manager-auth.js';
@@ -105,4 +106,9 @@ export function createGuestLinkHandler({store=redis,reader=createPrevioReader(),
   return res.status(503).end('Portál je dočasně nedostupný. Zkuste to prosím znovu.');
  }
 };}
-export default createGuestLinkHandler();
+const productionGuestLink=createGuestLinkHandler();
+export default async function guestLink(req,res){
+ if(req.method==='GET'&&typeof req.query?.id==='string'&&req.query.id.startsWith('smsTEST_'))
+  if(await serveFixturePage(req,res,createGuestLinkHandler))return;
+ return productionGuestLink(req,res);
+}
