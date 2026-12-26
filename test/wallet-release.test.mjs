@@ -29,7 +29,7 @@ test('same saved Wallet card and stay page release a verified PIN at the same ti
   }
   assert.equal(op,'EVAL');
   if(key.includes('ZSCORE')){const [,queue,member,cutoff]=args;
-   assert.equal(queue,releaseQueue);if(schedule.get(member)<=cutoff)schedule.delete(member);return 1;}
+   assert.equal(queue,releaseQueue);if(schedule.get(member)<=cutoff){if(args[4])schedule.set(member,args[4]);else schedule.delete(member);}return 1;}
   if(args[0]===3){
    const [,lock,stay,pass,proof,raw]=args;
    assert.equal(values.get(lock),proof);values.set(stay,raw);values.set(pass,raw);return 1;
@@ -38,7 +38,7 @@ test('same saved Wallet card and stay page release a verified PIN at the same ti
  };
  const getConfig=()=>({issuerId:'123',classSuffix:'fixture',key:{private_key:'synthetic'}});
  const handler=createWalletHandler({store,clock:()=>at,env:{VERCEL_ENV:'production',CRON_SECRET:'test-cron-only'},
-   getConfig,reader:{detail:async r=>{assert.deepEqual(r,reference);return source;}},
+   getConfig,notice:async()=> 'finished',reader:{detail:async r=>{assert.deepEqual(r,reference);return source;},smsRecipient:async()=>({alf:source.alf,phone:''})},
    putObject:async o=>{writes++;objects.set(o.id,o);},
    getObject:async id=>{reads++;if(failRead)throw Error('Temporary Google read error');return objects.get(id);},makeSaveUrl:()=>''});
  async function call(method='POST',auth=true){
@@ -91,7 +91,7 @@ test('same saved Wallet card and stay page release a verified PIN at the same ti
  at=releaseAt;
  failRead=true;
  assert.equal((await call('GET')).body.retry,1);
- assert.equal(schedule.get(releaseMember(reference)),releaseAt);
+ assert.equal(schedule.get(releaseMember(reference)),releaseAt+60000);
  failRead=false;
  at+=120000;
  assert.equal((await call('GET')).body.released,1);

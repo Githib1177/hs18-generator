@@ -144,6 +144,7 @@ test('signed wallet readback and refresh address the same issuer card and report
   reader:{ownerLinkDetail:async exact=>{assert.deepEqual(exact,reservation);return {alf:roomAlf};}},
   linkStore:async ([command,key])=>{
    if(command==='ZSCORE')return updates?String(releaseAt):null;
+   if(command==='GET'&&key.startsWith('hs18:registry:v1:claim:'))return null;
    assert.equal(command,'GET');assert.equal(key,'hs18:wallet:stay:'+roomHash);
    return JSON.stringify({passId:'fixture',state,releaseAt});
   },

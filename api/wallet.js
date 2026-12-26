@@ -7,9 +7,10 @@ import {guestToken} from '../lib/wallet-guest-token.js';
 import {redis,stayKey,passKey,lockKey} from '../lib/wallet-store.js';
 import {queueWalletRelease,releaseDueWallets} from '../lib/wallet-release.js';
 import {assertActiveReference} from '../lib/cancellation-guard.js';
+import {createPinNoticeSender} from '../lib/pin-release-sms.js';
 const commitScript="if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end redis.call('SET',KEYS[2],ARGV[2]);redis.call('SET',KEYS[3],ARGV[2]);return 1";
 const scheduledUpdate=Symbol('wallet scheduled update');
-export function createWalletHandler({store=redis,getConfig=walletConfig,putObject=putWalletObject,getObject=getWalletObject,makeSaveUrl=walletSaveUrl,reader=createPrevioReader(),clock=Date.now,env=process.env}={}){
+export function createWalletHandler({store=redis,getConfig=walletConfig,putObject=putWalletObject,getObject=getWalletObject,makeSaveUrl=walletSaveUrl,reader=createPrevioReader(),clock=Date.now,env=process.env,notice=createPinNoticeSender({store})}={}){
  async function handle(req,res){
  res.setHeader('Cache-Control','no-store');
  if(req.method==='GET'){
@@ -65,8 +66,14 @@ export function createWalletHandler({store=redis,getConfig=walletConfig,putObjec
    if(!saved||saved.id!==object.id||Date.parse(saved.validTimeInterval?.start?.date)!==startsAt||Date.parse(saved.validTimeInterval?.end?.date)!==expiresAt||value(saved,'header')!==value(object,'header')||value(saved,'cardTitle')!==value(object,'cardTitle')||!object.textModulesData.every(m=>saved.textModulesData?.some(v=>v.id===m.id&&v.body===m.body&&v.header===m.header))||(!object.textModulesData.some(m=>m.id==='door')&&saved.textModulesData?.some(m=>m.id==='door')))throw Error('Google nepotvrdil nezávislé ověření obsahu a platnosti karty.');
   }
   if(changed||previous.releaseAt!==releaseAt)await write({...record,state,busyUntil:0,verifiedAt:automatic?clock():null});
-  if(reference&&state==='pending'&&now<releaseAt)await queueWalletRelease(store,reference,releaseAt);
-  return res.status(200).json({state,revision,evaluatedAt:now,passId:stay.passId,guestToken:guestToken(stay.passId,config),saveUrl:makeSaveUrl(object.id,config),...(automatic?{googleReadbackVerified:true,startsAt:new Date(startsAt).toISOString(),releaseAt:new Date(releaseAt).toISOString(),expiresAt:new Date(expiresAt).toISOString(),checkinComplete:body.checkinComplete,paymentComplete:body.paymentComplete,doorCode:state==='ready'?body.doorCode:'',...(body.testCode==='TEST'?{testCode:'TEST'}:{}),accessPending:body.checkinComplete&&body.paymentComplete&&!body.accessConfirmed}:{})});
+  if(reference&&!scheduled&&(state==='pending'&&now<releaseAt||state==='ready'))
+   await queueWalletRelease(store,reference,releaseAt);
+  let noticeStatus;
+  if(scheduled&&state==='ready'){
+   const recipient=await reader.smsRecipient(reference);
+   noticeStatus=await notice({reference,source,recipient,at:clock()});
+  }
+  return res.status(200).json({state,revision,evaluatedAt:now,passId:stay.passId,guestToken:guestToken(stay.passId,config),saveUrl:makeSaveUrl(object.id,config),...(automatic?{googleReadbackVerified:true,noticeStatus,startsAt:new Date(startsAt).toISOString(),releaseAt:new Date(releaseAt).toISOString(),expiresAt:new Date(expiresAt).toISOString(),checkinComplete:body.checkinComplete,paymentComplete:body.paymentComplete,doorCode:state==='ready'?body.doorCode:'',...(body.testCode==='TEST'?{testCode:'TEST'}:{}),accessPending:body.checkinComplete&&body.paymentComplete&&!body.accessConfirmed}:{})});
  }catch(error){return res.status(503).json({error:/^(Neplatný|Google|Wallet|Chybí)/.test(error.message||'')?error.message:'Kartu se nepodařilo aktualizovat. Zkuste to znovu; zpráva nebyla odeslána.'});}
  finally{if(hash&&claim)try{await store(['EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",1,lockKey(hash),claim]);}catch{}}
  }

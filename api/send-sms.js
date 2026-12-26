@@ -72,13 +72,24 @@ async function send(req, res, managerGrant=null, standaloneOwner=false, reusedAr
       if(!event)return res.status(409).json({ok:false,error:'Tato událost je již zpracovávána. SMS zablokována.'});
     }catch{return res.status(503).json({ok:false,error:'Registr není dostupný. SMS nebyla odeslána.'});}
   }
+  const results=await sendSmsConnect(numbers,message);
+  let registryWarning;
+  if(context&&event){try{await finish(context,event,results);}catch{registryWarning='Výsledek se nepodařilo doplnit do registru. Pokus zůstává uzamčen; před opakováním zkontrolujte bránu.';}}
+  return res.status(200).json({ok:results.some(r=>r.ok),results,registryWarning});
+}
+
+// Shared server-only SMS Connect transport.
+export async function sendSmsConnect(numbers,message,{env=process.env,transport=fetch}={}){
+  const {SMS_LOGIN:login,SMS_PASSWORD:password,VERCEL_ENV:environment}=env;
+  if((environment&&environment!=='production')||!login||!password)
+    return numbers.map(number=>({number,ok:false,err:null,sms_id:null}));
   const endpoint = 'https://api.smsbrana.cz/smsconnect/';
   const results = [];
   for (const number of numbers) {
     try {
       // Never retry an ambiguous send: the provider may already have accepted it.
       const query = new URLSearchParams({action:'send_sms',login,password,number,message,data_code:'7bit',delivery_report:'1'});
-      const response = await fetch(endpoint+'?'+query, {signal:AbortSignal.timeout(15000)});
+      const response = await transport(endpoint+'?'+query, {signal:AbortSignal.timeout(15000)});
       const raw = await response.text();
       const match = raw.match(/<err>\s*(-?\d+)\s*<\/err>/);
       const err = match ? Number(match[1]) : null;
@@ -91,9 +102,7 @@ async function send(req, res, managerGrant=null, standaloneOwner=false, reusedAr
       results.push({number,ok:false,err:null,attempt:'GET-7bit',endpoint,errMessage:'Spojení s bránou se přerušilo. Před opakováním zkontrolujte odeslané SMS v bráně.'});
     }
   }
-  let registryWarning;
-  if(context&&event){try{await finish(context,event,results);}catch{registryWarning='Výsledek se nepodařilo doplnit do registru. Pokus zůstává uzamčen; před opakováním zkontrolujte bránu.';}}
-  return res.status(200).json({ok:results.some(r=>r.ok),results,registryWarning});
+  return results;
 }
 
 // Internal server-only entry point. HTTP request bodies cannot supply this grant.

@@ -14,6 +14,7 @@ import registry from '../lib/registry.cjs';
 import {alfredDetails,walletStateAt} from '../lib/wallet-pass.js';
 import {moveScheduledWalletRelease,scheduledWalletRelease} from '../lib/wallet-release.js';
 import {walletConfig,getWalletObject} from '../lib/google-wallet.js';
+import {pinNoticeContext,readPinNotice,registerDeliveredLink,summarizePinNotice} from '../lib/pin-release-sms.js';
 import {redis,stayKey,passKey,lockKey} from '../lib/wallet-store.js';
 import {digest,shortId,shortUrls,targets,recoverPreparation} from '../lib/dispatch-preparation.js';
 import domains from '../lib/guest-domains.cjs';
@@ -167,7 +168,7 @@ export function createManagerDispatchHandler({store=redis,walletHandler=wallet,l
   finally{for(const {key,claim} of locks.reverse())try{await store(['EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",1,key,claim]);}catch{}}
  };
 }
-const managerActions = new Set(['prepare','send','retry','owner-send','status','reconcile','reconcile-prepare','cancel','cancellation-status','history','probe','wallet-refresh','wallet-status','payment-update','payment-status','link-audit','link-bind','owner-link-readback','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status']);
+const managerActions = new Set(['prepare','send','retry','owner-send','status','reconcile','reconcile-prepare','cancel','cancellation-status','history','probe','wallet-refresh','wallet-status','payment-update','payment-status','link-audit','link-bind','link-delivered','owner-link-readback','owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status']);
 
 export function createEndpoint({
  dispatch = createManagerDispatchHandler(),
@@ -215,11 +216,15 @@ export function createEndpoint({
      await moveScheduledWalletRelease(linkStore,reservation,Date.parse(stay.releaseAt));
     }
     await recordGuestPayment(reservation,guestPayment,linkStore);
+    for(const evidence of manager.body.deliveredLinks||[]){
+     await registerDeliveredLink(linkStore,{...evidence,reservation}).catch(()=>false);
+    }
    }
+   const releaseSms=reservation?summarizePinNotice(await readPinNotice(linkStore,pinNoticeContext(reservation,''))):null;
    const payment=reservation?await savedGuestPayment(reservation,linkStore):null;
    return res.status(200).json({ok:true,deployment:env.VERCEL_GIT_COMMIT_SHA||null,
      guest_payment_settled:payment?.settled??null,guest_due_minor:payment?.dueMinor??null,
-     currency_id:payment?.currencyId??null,payment_source:payment?'previo.accountDetail':null});
+     currency_id:payment?.currencyId??null,payment_source:payment?'previo.accountDetail':null,...(releaseSms?{pinReleaseSms:releaseSms}:{})});
   }catch{return res.status(503).json({ok:false,reason:'payment_projection_unavailable'});}
  }
  if(action==='wallet-refresh'||action==='wallet-status'){
@@ -243,8 +248,15 @@ export function createEndpoint({
     startsAt:object?.validTimeInterval?.start?.date??null,releaseAt:timestamp(record.releaseAt),
     scheduledReleaseAt:queued==null?null:timestamp(Number(queued)),verifiedAt:timestamp(record.verifiedAt),
     objectFingerprint:object?createHash('sha256').update(object.id).digest('hex'):null,
+    pinReleaseSms:summarizePinNotice(await readPinNotice(linkStore,pinNoticeContext(reservation,stay.alf))),
     deployment:env.VERCEL_GIT_COMMIT_SHA||null});
   }catch{return res.status(503).json({ok:false,reason:'wallet_readback_unconfirmed'});}
+ }
+ if(action==='link-delivered'){
+  try{
+   const recorded=await registerDeliveredLink(linkStore,manager.body);
+   return res.status(recorded?200:409).json({ok:recorded});
+  }catch{return res.status(503).json({ok:false,reason:'delivery_evidence_unavailable'});}
  }
  if(action === 'history') return historyRead({...manager,method:'GET',query:manager.body.reservation},res);
  if(action === 'status' && manager.body.readDelivery === true){
