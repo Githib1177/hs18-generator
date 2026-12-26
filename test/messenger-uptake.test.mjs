@@ -172,3 +172,54 @@ test('an Expedia approval retains the verified V2 and opens the same link one ho
  assert.equal(await savedOwnerArrival({...selected,departure:'2027-01-02'},store),null);
 });
 
+
+import {createEndpoint} from '../api/manager-dispatch.js';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {releaseQueue} from '../lib/wallet-release.js';
+
+test('a signed owner arrival instruction uses the exact message instant, preserves timed policy and never publishes on an ineligible or cancelled stay',async()=>{
+ const selected={id:'501',resId:'701',voucher:'EXP-OWNER-TEST',apt:'3',arrival:'2026-12-28',departure:'2027-01-01'};
+ const issued='2026-12-28T10:52:37.056Z',clock=()=>Date.parse(issued)+1000;
+ const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+ const published=publicKey.export({format:'der',type:'spki'}).toString('base64url');
+ const command={action:'payment-update',ownerArrivalRequest:{apt:'3',arrivalLocal:'immediate',receivedAt:issued,
+  threadId:'01a16388-d331-7000-b18e-3ab26aced859',humanMessageId:'01a1aac4-13ed-7011-a51c-ce94c42f540b',captureSha256:'a'.repeat(64)}};
+ const url='https://guest.hillside18.cz/?apt=3&alf=SYNTHONLY';
+ async function apply({at='immediate',status='2',paid=true,checkin=true,cards=true,authorized=true}={}){
+  const values=new Map(),reschedules=[];
+  const store=async ([cmd,key,num,storageKey,raw])=>{
+   if(cmd==='GET')return values.get(key)??(key.startsWith('hs18:wallet:stay:')?'{}':null);
+   if(cmd==='ZADD'){assert.equal(key,releaseQueue);reschedules.push(num);return 1;}
+   assert.equal(cmd,'EVAL');assert.equal(num,1);values.set(storageKey,raw);return 1;
+  };
+  const fixture=setup({selected,status,paid,checkin,note:cards?makeNote(selected,{from:selected.arrival+'T16:00:00'}):'',
+   now:new Date(clock()).toISOString(),readOwnerArrival:stay=>savedOwnerArrival(stay,store)});
+  const endpoint=createEndpoint({reader:fixture.reader,linkStore:store,clock,
+   env:{VERCEL_ENV:'production',HILLSIDE_MANAGER_DISPATCH_PUBLIC_KEY:published}});
+  const body={...command,ownerArrivalRequest:{...command.ownerArrivalRequest,arrivalLocal:at}},r=response();
+  const stamp=Date.now(),payload=Buffer.from(JSON.stringify(body)).toString('base64url');
+  const signature=sign(null,Buffer.from('hs18-manager-dispatch-v1\n'+stamp+'\n'+payload),privateKey).toString('base64url');
+  await endpoint({method:'POST',headers:{},body:authorized?{at:stamp,payload,signature}:body},r);
+  return {r,reschedules,reader:fixture.reader};
+ }
+ assert.equal((await apply({authorized:false})).r.code,401);
+ const immediate=await apply();
+ assert.equal(immediate.r.code,200);
+ assert.equal(immediate.r.data.startsAt,issued);
+ assert.equal(immediate.r.data.releaseAt,issued);
+ assert.deepEqual(immediate.reschedules,[Date.parse(issued)]);
+ const instant=await immediate.reader.detail(selected);
+ assert.equal(new URL(liveDestination(url,instant,Date.parse(issued)-1)).searchParams.has('door'),false);
+ assert.equal(new URL(liveDestination(url,instant,Date.parse(issued))).searchParams.has('door'),true);
+ const timed=await apply({at:'13:00'});
+ assert.equal(timed.r.data.startsAt,'2026-12-28T12:00:00.000Z');
+ assert.equal(timed.r.data.releaseAt,'2026-12-28T11:00:00.000Z');
+ for(const [field,option] of [['checkinComplete',{checkin:false}],['paymentComplete',{paid:false}],['cardsVerified',{cards:false}]]){
+  const inactive=await apply(option);
+  assert.equal(inactive.r.data[field],false);
+  assert.equal((await inactive.reader.detail(selected)).accessConfirmed,false);
+ }
+ const cancelled=await apply({status:'7'});
+ assert.equal(cancelled.r.data.status,'cancelled');
+ assert.deepEqual(cancelled.reschedules,[]);
+});

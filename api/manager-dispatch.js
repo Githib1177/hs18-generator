@@ -3,6 +3,7 @@ import {createCancellationHandler} from '../lib/cancellation-handler.js';
 import {createManagerHistoryHandler} from '../lib/manager-history-handler.js';
 import {createPrevioReader,recordGuestPayment,savedGuestPayment} from '../lib/previo-reservations.js';
 import {recordOwnerArrival} from '../lib/owner-arrival-decisions.js';
+import {applyOwnerArrivalInstruction} from '../lib/owner-arrival-command.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {guestReference,bindGuestReference,checkedOriginal} from '../lib/live-guest-link.js';
 import {isAuthorized} from './_wallet-auth.js';
@@ -182,12 +183,13 @@ export function createEndpoint({
  walletSettings = walletConfig,
  plainOwnerSms,
  delivery = smsDelivery,
- env=process.env
+ env=process.env,
+ clock=Date.now
 }={}){
  async function storeEffectiveArrival(reservation,requested,stay){
   const approved=stay.ownerArrival;
   if(requested&&approved?.humanMessageId===requested.human_message_id&&approved?.sourceCaptureSha256===requested.actual_capture_sha256){
-   await recordOwnerArrival(reservation,requested,linkStore);
+   return recordOwnerArrival(reservation,requested,linkStore);
   }
  }
  const plain=plainOwnerSms||createOwnerPlainSms({store:linkStore,reader,prepareText,smsLength,
@@ -207,13 +209,23 @@ export function createEndpoint({
  if(['owner-plain-sms','owner-plain-sms-status','fireplace-sms','fireplace-sms-status'].includes(action)) return plain(manager,res);
  if(action === 'probe') return res.status(200).json({ok:true,status:'ready',deployment:env.VERCEL_GIT_COMMIT_SHA||null});
  if(action==='payment-update'||action==='payment-status'){
-  const {reservation,guestPayment}=manager.body;
+  const {reservation,guestPayment,ownerArrivalRequest}=manager.body;
   try{
+   if(action==='payment-update'&&ownerArrivalRequest)
+    return res.status(200).json({...await applyOwnerArrivalInstruction(ownerArrivalRequest,{reader,linkStore,clock}),deployment:env.VERCEL_GIT_COMMIT_SHA||null});
+   let publication=null;
    if(action==='payment-update'){
     if(manager.body.ownerArrival){
      const stay=await reader.detail(reservation,{paymentObservation:guestPayment,ownerArrival:manager.body.ownerArrival});
      await storeEffectiveArrival(reservation,manager.body.ownerArrival,stay);
      await moveScheduledWalletRelease(linkStore,reservation,Date.parse(stay.releaseAt));
+     if(manager.body.ownerArrival.release_mode){
+      const key=stayKey(createHash('sha256').update(stay.alf).digest('hex'));
+      const card=JSON.parse(await linkStore(['GET',key])||'null');
+      if(stay.accessConfirmed&&card?.state==='ready'&&card.pinPublishedAt)
+       publication={ok:true,state:'ready',pinPresent:true,releaseAt:new Date(card.releaseAt).toISOString(),
+        pinPublishedAt:new Date(card.pinPublishedAt).toISOString()};
+     }
     }
     await recordGuestPayment(reservation,guestPayment,linkStore);
     for(const evidence of manager.body.deliveredLinks||[]){
@@ -224,7 +236,7 @@ export function createEndpoint({
    const payment=reservation?await savedGuestPayment(reservation,linkStore):null;
    return res.status(200).json({ok:true,deployment:env.VERCEL_GIT_COMMIT_SHA||null,
      guest_payment_settled:payment?.settled??null,guest_due_minor:payment?.dueMinor??null,
-     currency_id:payment?.currencyId??null,payment_source:payment?'previo.accountDetail':null,...(releaseSms?{pinReleaseSms:releaseSms}:{})});
+     currency_id:payment?.currencyId??null,payment_source:payment?'previo.accountDetail':null,...(releaseSms?{pinReleaseSms:releaseSms}:{}),...(publication?{publication}:{})});
   }catch{return res.status(503).json({ok:false,reason:'payment_projection_unavailable'});}
  }
  if(action==='wallet-refresh'||action==='wallet-status'){
@@ -247,6 +259,7 @@ export function createEndpoint({
    return res.status(object?200:404).json({ok:Boolean(object),state:record.state,pinPresent:Boolean(pinPresent),
     startsAt:object?.validTimeInterval?.start?.date??null,releaseAt:timestamp(record.releaseAt),
     scheduledReleaseAt:queued==null?null:timestamp(Number(queued)),verifiedAt:timestamp(record.verifiedAt),
+    pinPublishedAt:timestamp(record.pinPublishedAt),
     objectFingerprint:object?createHash('sha256').update(object.id).digest('hex'):null,
     pinReleaseSms:summarizePinNotice(await readPinNotice(linkStore,pinNoticeContext(reservation,stay.alf))),
     deployment:env.VERCEL_GIT_COMMIT_SHA||null});

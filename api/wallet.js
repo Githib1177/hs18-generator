@@ -65,7 +65,11 @@ export function createWalletHandler({store=redis,getConfig=walletConfig,putObjec
    const saved=await getObject(object.id,config),value=(v,k)=>v?.[k]?.defaultValue?.value;
    if(!saved||saved.id!==object.id||Date.parse(saved.validTimeInterval?.start?.date)!==startsAt||Date.parse(saved.validTimeInterval?.end?.date)!==expiresAt||value(saved,'header')!==value(object,'header')||value(saved,'cardTitle')!==value(object,'cardTitle')||!object.textModulesData.every(m=>saved.textModulesData?.some(v=>v.id===m.id&&v.body===m.body&&v.header===m.header))||(!object.textModulesData.some(m=>m.id==='door')&&saved.textModulesData?.some(m=>m.id==='door')))throw Error('Google nepotvrdil nezávislé ověření obsahu a platnosti karty.');
   }
-  if(changed||previous.releaseAt!==releaseAt)await write({...record,state,busyUntil:0,verifiedAt:automatic?clock():null});
+  const confirmed=automatic?clock():null;
+  const pinPublishedAt=state==='ready'?
+   (previous?.pinPublishedAt??(previous?.state==='ready'?previous.verifiedAt:null)??confirmed):null;
+  if(changed||previous.releaseAt!==releaseAt||(pinPublishedAt&&previous.pinPublishedAt!==pinPublishedAt))
+   await write({...record,state,busyUntil:0,verifiedAt:confirmed,pinPublishedAt});
   if(reference&&!scheduled&&(state==='pending'&&now<releaseAt||state==='ready'))
    await queueWalletRelease(store,reference,releaseAt);
   let noticeStatus;
